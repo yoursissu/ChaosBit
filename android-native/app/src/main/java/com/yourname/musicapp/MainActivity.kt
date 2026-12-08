@@ -12,11 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import com.yourname.musicapp.ui.viewmodel.SearchViewModel
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -121,7 +122,7 @@ fun BottomNavBar(navController: NavHostController) {
         Triple(Routes.Home.route, "Home", Icons.Filled.Home),
         Triple(Routes.Search.route, "Search", Icons.Filled.Search),
         Triple(Routes.Explore.route, "Explore", Icons.Filled.Star),
-        Triple(Routes.Library.route, "Library", Icons.Filled.MusicNote),
+        Triple(Routes.Library.route, "Library", Icons.Filled.Star),
     )
     val backStack by navController.currentBackStackEntryAsState()
     val current = backStack?.destination?.route

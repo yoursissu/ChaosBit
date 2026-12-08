@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaLibrarySession
 import androidx.media3.session.MediaSession.ControllerInfo
 import com.yourname.musicapp.MainActivity
 import com.yourname.musicapp.R

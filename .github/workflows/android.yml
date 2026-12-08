@@ -1,11 +1,15 @@
-# FIXED workflow — replaces .github/workflows/android.yml
-# The old file failed because it looked for a folder called "android-native"
-# which does not exist. The Capacitor Android project lives in "android/".
-# It also skipped npm install / build / cap sync, ran unit tests that don't
-# exist, and tried an unsigned release build with no artifact upload.
+# ChaosBit Android build — SIGNED release APK (v5)
+# Change from v4: builds the RELEASE APK (unsigned) and signs it with the
+# one permanent keystore from GitHub Secrets, so every release has the same
+# signature and installs as an update over the previous version.
 #
-# To use: open .github/workflows/android.yml in your repo, replace ALL of
-# its contents with this file, and commit. The next push will build the APK.
+# Required secrets (repo Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+#   (created once by the "Generate Signing Keystore" workflow)
+#
+# NOTE: the first release built with this workflow still needs a clean
+# reinstall, because earlier APKs were signed with throwaway runner keys.
+# After that, all updates install normally.
 
 name: Build Android APK
 
@@ -36,7 +40,6 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-          VITE_YOUTUBE_API_KEY: ${{ secrets.VITE_YOUTUBE_API_KEY }}
         run: npm run build
 
       - name: Set up Java 21
@@ -55,15 +58,35 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync android
 
-      - name: Build debug APK
+      - name: Build release APK (unsigned)
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
+
+      - name: Sign release APK with permanent keystore
+        run: |
+          if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is not set."
+            echo "Run the 'Generate Signing Keystore' workflow once, then add the 4 secrets."
+            exit 1
+          fi
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > /tmp/chaosbit.keystore
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          UNSIGNED=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          SIGNED=android/app/build/outputs/apk/release/app-release.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/chaosbit.keystore \
+            --ks-pass pass:"${{ secrets.KEYSTORE_PASSWORD }}" \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --key-pass pass:"${{ secrets.KEY_PASSWORD }}" \
+            --out "$SIGNED" "$UNSIGNED"
+          "$BUILD_TOOLS/apksigner" verify "$SIGNED"
+          echo "APK signed and verified."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: chaosbit-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

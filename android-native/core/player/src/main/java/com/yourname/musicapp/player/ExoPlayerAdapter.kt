@@ -32,7 +32,7 @@ class ExoPlayerAdapter(
     private val resolver = ResolvingDataSource.Resolver { dataSpec ->
         val uri = dataSpec.uri
         if (uri.scheme != "app" || uri.host != "watch") {
-            return@Resolver ResolvingDataSource.ResolvedResult(dataSpec)
+            return@Resolver dataSpec
         }
         val videoId = uri.getQueryParameter("v") ?: throw IOException("missing videoId")
         // pin cache (in-memory) with TTL
@@ -46,10 +46,7 @@ class ExoPlayerAdapter(
             pinned[videoId] = Pinned(url, now + TTL_MS)
             url
         }
-        ResolvingDataSource.ResolvedResult(
-            dataSpec.buildUpon().setUri(android.net.Uri.parse(resolvedUrl)).setKey(videoId).build(),
-            /* expiryTimeMs */ System.currentTimeMillis() + TTL_MS,
-        )
+        dataSpec.buildUpon().setUri(android.net.Uri.parse(resolvedUrl)).setKey(videoId).build()
     }
 
     private val resolvingFactory = ResolvingDataSource.Factory(resolver, upstreamFactory)

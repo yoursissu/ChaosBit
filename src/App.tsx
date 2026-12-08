@@ -1,0 +1,213 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, Search, UserRound } from "lucide-react";
+import { useApp } from "./state/store";
+import { NotificationsProvider } from "./state/notifications";
+import { Starfield } from "./components/Starfield";
+import { MobileNav, Sidebar } from "./components/Sidebar";
+import { PlayerBar } from "./components/PlayerBar";
+import { NowPlaying } from "./components/NowPlaying";
+import { QueuePanel } from "./components/QueuePanel";
+import { Equalizer } from "./components/Equalizer";
+import { LogoMark } from "./components/Logo";
+import { AccountMenu } from "./components/AccountMenu";
+import { Notifications } from "./components/Notifications";
+import { Explore, Home } from "./views/Home";
+import { SearchView } from "./views/Search";
+import { LibraryView, LikedView, PlaylistView } from "./views/Library";
+import { AlbumView } from "./views/Collection";
+import { ArtistView } from "./views/ArtistPage";
+import { DownloadsView } from "./views/Downloads";
+import { SpotifyView } from "./views/SpotifyView";
+import { YouTubeView } from "./views/YouTubeView";
+import { StatsView } from "./views/Stats";
+import { SettingsView } from "./views/SettingsView";
+import { NotificationsView } from "./views/NotificationsView";
+
+const TITLES: Record<string, string> = {
+  home: "Listen Now",
+  search: "Search",
+  explore: "Explore",
+  library: "Library",
+  liked: "Liked Songs",
+  playlist: "Playlist",
+  album: "Album",
+  artist: "Artist",
+  downloads: "Downloaded",
+  stats: "Listening Stats",
+  spotify: "Spotify",
+  youtube: "YouTube Music",
+  settings: "Settings",
+  notifications: "All Notifications",
+};
+
+function TopBar() {
+  const { view, navDepth, goBack, navigate, account } = useApp();
+  const [term, setTerm] = useState("");
+  const [menuOpen, setMenuOpen] = useState(view.type === "home");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const viewKey = `${view.type}-${view.id ?? view.query ?? ""}`;
+  const lastViewKey = useRef(viewKey);
+
+  useEffect(() => setTerm(""), [view.type, view.id]);
+
+  // a new screen closes the menu; the home screen opens with it showing
+  useEffect(() => {
+    if (lastViewKey.current === viewKey) return;
+    lastViewKey.current = viewKey;
+    setMenuOpen(false);
+  }, [viewKey]);
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const q = term.trim();
+    if (q) navigate({ type: "search", query: q, title: q });
+  };
+
+  return (
+    <>
+      {menuOpen && <button className="menu-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
+      <header className={`topbar ${menuOpen ? "menu-open" : ""} ${view.type === "home" ? "topbar-home" : ""}`}>
+      <span className="topbar-logo">
+        <LogoMark size={22} />
+      </span>
+      <button
+        className="topbar-brand-btn"
+        onClick={() => setMenuOpen((open) => !open)}
+        aria-expanded={menuOpen}
+        aria-label="ChaosBit menu"
+      >
+        <span className="topbar-brand">ChaosBit</span>
+        <ChevronDown size={16} className={`brand-chev ${menuOpen ? "open" : ""}`} />
+      </button>
+      <button
+        className="nav-arrow"
+        onClick={goBack}
+        disabled={navDepth <= 1}
+        aria-label="Back"
+        title="Back"
+      >
+        <ArrowLeft size={17} />
+      </button>
+
+      <span className="topbar-title">{view.title ?? TITLES[view.type] ?? "ChaosBit"}</span>
+
+      <div className="topbar-right">
+        <form className="topbar-search" onSubmit={submit} role="search">
+          <Search size={15} />
+          <input
+            ref={inputRef}
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+            placeholder="Search"
+            aria-label="Search catalog"
+          />
+        </form>
+        <button className="topbar-search-btn" onClick={() => navigate({ type: "search" })} aria-label="Search">
+          <Search size={17} />
+        </button>
+        <Notifications />
+        <button
+          className="account-btn"
+          onClick={() => setMenuOpen((open) => !open)}
+          aria-expanded={menuOpen}
+          aria-label={account ? `Account menu — signed in as ${account.name}` : "Account menu"}
+          title={account ? account.name : "Account menu"}
+        >
+          {account?.avatar ? (
+            <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
+          ) : account ? (
+            <span>{account.name.slice(0, 1).toUpperCase()}</span>
+          ) : (
+            <UserRound size={16} />
+          )}
+        </button>
+      </div>
+      </header>
+      <AccountMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
+    </>
+  );
+}
+
+export default function App() {
+  const { view, toasts, importFiles } = useApp();
+
+  const renderView = () => {
+    switch (view.type) {
+      case "home":
+        return <Home />;
+      case "search":
+        return <SearchView />;
+      case "explore":
+        return <Explore />;
+      case "library":
+        return <LibraryView />;
+      case "liked":
+        return <LikedView />;
+      case "playlist":
+        return <PlaylistView id={view.id ?? ""} />;
+      case "album":
+        return <AlbumView id={view.id ?? ""} title={view.title} />;
+      case "artist":
+        return <ArtistView id={view.id} query={view.query ?? view.title ?? ""} title={view.title} />;
+      case "downloads":
+        return <DownloadsView />;
+      case "stats":
+        return <StatsView />;
+      case "settings":
+        return <SettingsView />;
+      case "notifications":
+        return <NotificationsView />;
+      case "spotify":
+        return <SpotifyView />;
+      case "youtube":
+        return <YouTubeView />;
+      default:
+        return <Home />;
+    }
+  };
+
+  return (
+    <NotificationsProvider>
+    <div
+      className="app"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files?.length) {
+          e.preventDefault();
+          importFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      <Starfield />
+      <div className="app-shell">
+        <Sidebar />
+        <main className="main">
+          {view.type !== "artist" && <TopBar />}
+          <div
+            className={view.type === "artist" ? "view-scroll artist-scroll" : "view-scroll"}
+            key={`${view.type}-${view.id ?? view.query ?? ""}`}
+          >
+            {renderView()}
+          </div>
+        </main>
+      </div>
+
+      <PlayerBar />
+      <MobileNav />
+      <NowPlaying />
+      <QueuePanel />
+      <Equalizer />
+
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div className="toast" key={t.id}>
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </div>
+    </NotificationsProvider>
+  );
+}

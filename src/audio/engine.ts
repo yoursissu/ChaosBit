@@ -1,0 +1,735 @@
+import type { Track } from "../types";
+
+export type EngineSnapshot = {
+  ready: boolean;
+  playing: boolean;
+  time: number;
+  duration: number;
+  buffered: number;
+  volume: number;
+  muted: boolean;
+  sampleRate: number;
+  channels: number;
+  trackId: string | null;
+  crossfading: boolean;
+  stalled: boolean;
+};
+
+type Slot = {
+  el: HTMLAudioElement;
+  source: MediaElementAudioSourceNode;
+  gain: GainNode;
+};
+
+const BAND_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+/**
+ * ChaosBit audio engine.
+ * Two <audio> slots share a Web Audio graph (graph → preamp → 10× peaking EQ →
+ * master → analyser → out). The idle slot is used to preload the next track so
+ * playback can be gapless or truly crossfaded (0–12s).
+ */
+class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private slots: Slot[] = [];
+  private bands: BiquadFilterNode[] = [];
+  private preamp: GainNode | null = null;
+  private master: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private spectrum = new Uint8Array(0);
+  private active = 0;
+  private current: Track | null = null;
+  private armed: Track | null = null;
+  private fading = false;
+  private fadeTimer = 0;
+  private raf = 0;
+  private lastEmit = 0;
+  private lastSilenceCheck = 0;
+  private silenceSince: number | null = null;
+  private listeners = new Set<() => void>();
+  private cfg = { volume: 0.8, muted: false, speed: 1, crossfade: 0, gapless: true, skipSilence: false };
+  private eqEnabled = false;
+  private eqGains: number[] = new Array(10).fill(0);
+  private ytPlayer: any = null;
+  private ytReady: Promise<void> | null = null;
+  private ytVideoId: string | null = null;
+  private ytMode = false;
+  private ytContainer: HTMLDivElement | null = null;
+  private stereoPanner: StereoPannerNode | null = null;
+  private stereoWidth = 0;
+  private bitExact = false;
+  private outputSinkId = "";
+
+  private snap: EngineSnapshot = {
+    ready: false,
+    playing: false,
+    time: 0,
+    duration: 0,
+    buffered: 0,
+    volume: 0.8,
+    muted: false,
+    sampleRate: 0,
+    channels: 2,
+    trackId: null,
+    crossfading: false,
+    stalled: false,
+  };
+
+  onAdvance: ((reason: "crossfade" | "gapless") => void) | null = null;
+  onEnded: (() => void) | null = null;
+  onError: ((message: string) => void) | null = null;
+
+  subscribe = (cb: () => void) => {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  };
+
+  getSnapshot = (): EngineSnapshot => this.snap;
+
+  private emit(force = false) {
+    const el = this.slots[this.active]?.el;
+    const now = performance.now();
+    if (!force && now - this.lastEmit < 90) return;
+    this.lastEmit = now;
+    if (this.ytMode) {
+      const p = this.ytPlayer;
+      let state = -1;
+      let t = 0;
+      let d = 0;
+      try { state = p?.getPlayerState?.() ?? -1; t = p?.getCurrentTime?.() ?? 0; d = p?.getDuration?.() ?? 0; } catch { /* ignore */ }
+      this.snap = {
+        ...this.snap,
+        ready: true,
+        playing: state === 1,
+        time: t,
+        duration: d || (this.current?.duration ?? 0),
+        buffered: 0,
+        sampleRate: this.ctx?.sampleRate ?? 0,
+        channels: this.analyser?.channelCount ?? 2,
+        trackId: this.current?.id ?? null,
+        crossfading: false,
+        stalled: state === 3,
+      };
+      this.listeners.forEach((l) => l());
+      return;
+    }
+    const buffered = el && el.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0;
+    this.snap = {
+      ...this.snap,
+      ready: !!this.ctx,
+      playing: !!el && !el.paused,
+      time: el?.currentTime ?? 0,
+      duration: el && isFinite(el.duration) ? el.duration : (this.current?.duration ?? 0),
+      buffered,
+      sampleRate: this.ctx?.sampleRate ?? 0,
+      channels: this.analyser?.channelCount ?? 2,
+      trackId: this.current?.id ?? null,
+      crossfading: this.fading,
+    };
+    this.listeners.forEach((l) => l());
+  }
+
+  private ensureContext() {
+    if (this.ctx) return this.ctx;
+    const Ctor: typeof AudioContext =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctor();
+    this.ctx = ctx;
+
+    this.preamp = ctx.createGain();
+    this.preamp.gain.value = 1;
+    this.bands = BAND_FREQUENCIES.map((freq) => {
+      const b = ctx.createBiquadFilter();
+      b.type = "peaking";
+      b.frequency.value = freq;
+      b.Q.value = 1.05;
+      b.gain.value = 0;
+      return b;
+    });
+    this.master = ctx.createGain();
+    this.master.gain.value = this.cfg.muted ? 0 : this.cfg.volume;
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 256;
+    this.analyser.smoothingTimeConstant = 0.78;
+    this.spectrum = new Uint8Array(this.analyser.frequencyBinCount);
+
+    if (this.eqEnabled) {
+      this.bands.forEach((b, i) => (b.gain.value = this.eqGains[i] ?? 0));
+    }
+
+    this.stereoPanner = ctx.createStereoPanner();
+    this.stereoPanner.pan.value = this.stereoWidth;
+    this.preamp.connect(this.bands[0]);
+    for (let i = 0; i < this.bands.length - 1; i++) this.bands[i].connect(this.bands[i + 1]);
+    this.bands[this.bands.length - 1].connect(this.master);
+    this.master.connect(this.stereoPanner);
+    this.stereoPanner.connect(this.analyser);
+    this.analyser.connect(ctx.destination);
+
+    for (let i = 0; i < 2; i++) {
+      const el = new Audio();
+      el.crossOrigin = "anonymous";
+      el.preload = "auto";
+      el.setAttribute("playsinline", "true");
+      const source = ctx.createMediaElementSource(el);
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      source.connect(gain);
+      gain.connect(this.preamp);
+      const slot: Slot = { el, source, gain };
+      this.slots.push(slot);
+      el.addEventListener("ended", () => this.handleEnded(i));
+      el.addEventListener("waiting", () => {
+        if (i === this.active) {
+          this.snap = { ...this.snap, stalled: true };
+          this.emit(true);
+        }
+      });
+      el.addEventListener("playing", () => {
+        if (i === this.active) {
+          this.snap = { ...this.snap, stalled: false };
+          this.emit(true);
+        }
+      });
+      el.addEventListener("error", () => {
+        if (i === this.active && el.dataset.trackId) {
+          this.onError?.("Could not load this track. Skipping…");
+        }
+      });
+    }
+    return ctx;
+  }
+
+  private startClock() {
+    if (this.raf) return;
+    const loop = () => {
+      this.raf = requestAnimationFrame(loop);
+      this.tick();
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  private stopClock() {
+    if (this.raf) cancelAnimationFrame(this.raf);
+    this.raf = 0;
+  }
+
+  private tick() {
+    if (this.ytMode) {
+      const p = this.ytPlayer;
+      if (p) {
+        try {
+          const t = p.getCurrentTime?.() ?? 0;
+          const d = p.getDuration?.() ?? 0;
+          const state = p.getPlayerState?.() ?? -1;
+          this.snap = {
+            ...this.snap,
+            ready: true,
+            playing: state === 1,
+            time: t,
+            duration: d || (this.current?.duration ?? 0),
+            buffered: 0,
+            trackId: this.current?.id ?? null,
+            crossfading: false,
+            stalled: state === 3,
+          };
+        } catch { /* ignore */ }
+      }
+      this.emit();
+      return;
+    }
+    const slot = this.slots[this.active];
+    if (!slot) return;
+    const el = slot.el;
+    this.emit();
+    if (!el.paused) {
+      if (!this.fading && this.cfg.crossfade > 0 && this.armed && isFinite(el.duration) && el.duration > 0) {
+        const remaining = el.duration - el.currentTime;
+        if (remaining <= this.cfg.crossfade && remaining > 0.08) this.beginCrossfade();
+      }
+      if (this.cfg.skipSilence) this.checkSilence();
+    }
+  }
+
+  /** Total slots in the graph (one playing, one preloading for gapless/crossfade). */
+  get slotCount(): number {
+    return this.slots.length;
+  }
+
+  private ensureYtPlayer(): Promise<any> {
+    if (this.ytPlayer) return Promise.resolve(this.ytPlayer);
+    if (this.ytReady) return this.ytReady.then(() => this.ytPlayer);
+    this.ytReady = new Promise<void>((resolve) => {
+      if (!this.ytContainer) {
+        const div = document.createElement("div");
+        div.style.position = "fixed";
+        div.style.width = "1px";
+        div.style.height = "1px";
+        div.style.opacity = "0";
+        div.style.pointerEvents = "none";
+        div.style.left = "-9999px";
+        document.body.appendChild(div);
+        this.ytContainer = div;
+      }
+      const init = () => {
+        try {
+          this.ytPlayer = new (window as any).YT.Player(this.ytContainer, {
+            width: 1,
+            height: 1,
+            playerVars: { autoplay: 0, controls: 0, rel: 0, modestbranding: 1, playsinline: 1 },
+            events: {
+              onReady: () => resolve(),
+              onStateChange: (e: { data: number }) => {
+                if (e.data === 0) {
+                  this.stopClock();
+                  this.emit(true);
+                  this.onEnded?.();
+                }
+              },
+            },
+          });
+        } catch {
+          resolve();
+        }
+      };
+      if ((window as any).YT?.Player) init();
+      else {
+        const prev = (window as any).onYouTubeIframeAPIReady;
+        (window as any).onYouTubeIframeAPIReady = () => {
+          prev?.();
+          init();
+        };
+        const s = document.createElement("script");
+        s.src = "https://www.youtube.com/iframe_api";
+        document.head.appendChild(s);
+      }
+    });
+    return this.ytReady.then(() => this.ytPlayer);
+  }
+
+  async play(track: Track, autoplay = true) {
+    const ytId = track.youtubeId;
+    if (ytId) {
+      this.ytMode = true;
+      this.slots.forEach((s) => s.el.pause());
+      this.current = track;
+      this.ytVideoId = ytId;
+      this.silenceSince = null;
+      try {
+        const player = await this.ensureYtPlayer();
+        player.loadVideoById(ytId);
+        if (autoplay) player.playVideo?.();
+        if (this.cfg.volume !== undefined) player.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100));
+      } catch {
+        this.onError?.("Could not load this track. Skipping…");
+      }
+      this.startClock();
+      this.emit(true);
+      return;
+    }
+    this.ytMode = false;
+    try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
+    const ctx = this.ensureContext();
+    if (ctx.state === "suspended") await ctx.resume();
+    const slot = this.slots[this.active];
+    const changed = slot.el.dataset.trackId !== track.id;
+    if (changed) {
+      const other = this.slots[1 - this.active];
+      other.el.pause();
+      other.gain.gain.cancelScheduledValues(ctx.currentTime);
+      other.gain.gain.setValueAtTime(1, ctx.currentTime);
+      slot.el.src = track.src;
+      slot.el.dataset.trackId = track.id;
+      slot.el.playbackRate = this.cfg.speed;
+      slot.gain.gain.cancelScheduledValues(ctx.currentTime);
+      slot.gain.gain.setValueAtTime(1, ctx.currentTime);
+      this.armed = null;
+      this.fading = false;
+    }
+    this.current = track;
+    this.silenceSince = null;
+    if (autoplay) {
+      try {
+        await slot.el.play();
+      } catch {
+        this.onError?.("Playback was blocked. Press play to start.");
+      }
+    }
+    this.startClock();
+    this.emit(true);
+  }
+
+  playCurrent() {
+    if (this.ytMode) {
+      void this.ensureYtPlayer().then((p) => { try { p?.playVideo?.(); } catch { /* ignore */ } });
+      this.startClock();
+      this.emit(true);
+      return;
+    }
+    const slot = this.slots[this.active];
+    if (!slot || !this.ctx) return;
+    void this.ctx.resume();
+    void slot.el.play().catch(() => undefined);
+    this.startClock();
+    this.emit(true);
+  }
+
+  pause() {
+    if (this.ytMode) {
+      try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
+      this.stopClock();
+      this.emit(true);
+      return;
+    }
+    if (this.fadeTimer) {
+      window.clearTimeout(this.fadeTimer);
+      this.fadeTimer = 0;
+    }
+    if (this.fading && this.ctx) {
+      this.fading = false;
+      this.slots.forEach((s) => {
+        s.gain.gain.cancelScheduledValues(this.ctx!.currentTime);
+        s.gain.gain.setValueAtTime(1, this.ctx!.currentTime);
+      });
+    }
+    this.slots.forEach((s) => s.el.pause());
+    this.stopClock();
+    this.emit(true);
+  }
+
+  restart() {
+    if (this.ytMode) {
+      try { this.ytPlayer?.seekTo?.(0, true); this.ytPlayer?.playVideo?.(); } catch { /* ignore */ }
+      this.startClock();
+      this.emit(true);
+      return;
+    }
+    const slot = this.slots[this.active];
+    if (!slot) return;
+    slot.el.currentTime = 0;
+    this.playCurrent();
+  }
+
+  seek(seconds: number) {
+    if (this.ytMode) {
+      try { this.ytPlayer?.seekTo?.(seconds, true); } catch { /* ignore */ }
+      this.emit(true);
+      return;
+    }
+    const el = this.slots[this.active]?.el;
+    if (!el || !isFinite(el.duration)) return;
+    el.currentTime = Math.min(Math.max(0, seconds), Math.max(0, el.duration - 0.05));
+    this.emit(true);
+  }
+
+  nudge(delta: number) {
+    const el = this.slots[this.active]?.el;
+    if (!el) return;
+    this.seek(el.currentTime + delta);
+  }
+
+  setVolume(volume: number) {
+    this.cfg.volume = Math.min(1, Math.max(0, volume));
+    if (this.ytMode) {
+      try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+    } else {
+      this.applyVolume();
+    }
+    this.emit(true);
+  }
+
+  setMuted(muted: boolean) {
+    this.cfg.muted = muted;
+    if (this.ytMode) {
+      try { this.ytPlayer?.setVolume?.(Math.round((muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+    } else {
+      this.applyVolume();
+    }
+    this.emit(true);
+  }
+
+  private applyVolume() {
+    if (!this.master || !this.ctx) return;
+    const target = this.cfg.muted ? 0.0001 : Math.max(0.0001, this.cfg.volume ** 1.8);
+    this.master.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.master.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+  }
+
+  setSpeed(rate: number) {
+    this.cfg.speed = rate;
+    this.slots.forEach((s) => (s.el.playbackRate = rate));
+    if (this.ytMode) {
+      try { this.ytPlayer?.setPlaybackRate?.(rate); } catch { /* ignore */ }
+    }
+  }
+
+  setCrossfade(seconds: number) {
+    this.cfg.crossfade = seconds;
+  }
+
+  setGapless(on: boolean) {
+    this.cfg.gapless = on;
+  }
+
+  setSkipSilence(on: boolean) {
+    this.cfg.skipSilence = on;
+    this.silenceSince = null;
+  }
+
+  setEq(gains: number[], enabled: boolean) {
+    this.eqGains = gains;
+    this.eqEnabled = enabled;
+    if (!this.ctx) return;
+    this.bands.forEach((b, i) => {
+      const target = enabled ? gains[i] ?? 0 : 0;
+      b.gain.setTargetAtTime(target, this.ctx!.currentTime, 0.05);
+    });
+  }
+
+  setStereoWidth(value: number) {
+    this.stereoWidth = Math.max(-1, Math.min(1, value));
+    if (this.stereoPanner) this.stereoPanner.pan.setTargetAtTime(this.stereoWidth, this.ctx?.currentTime ?? 0, 0.05);
+  }
+
+  getStereoWidth(): number {
+    return this.stereoWidth;
+  }
+
+  setBitExact(on: boolean) {
+    this.bitExact = on;
+    if (!this.ctx || !this.preamp || !this.master || !this.analyser || !this.stereoPanner) return;
+    // Disconnect existing chain
+    try { this.preamp.disconnect(); } catch { /* ignore */ }
+    this.bands.forEach((b) => { try { b.disconnect(); } catch { /* ignore */ } });
+    try { this.master.disconnect(); } catch { /* ignore */ }
+    try { this.stereoPanner.disconnect(); } catch { /* ignore */ }
+    if (on) {
+      // Bypass EQ + panner: preamp -> master -> analyser
+      this.preamp.connect(this.master);
+      this.master.connect(this.analyser);
+    } else {
+      this.preamp.connect(this.bands[0]);
+      for (let i = 0; i < this.bands.length - 1; i++) this.bands[i].connect(this.bands[i + 1]);
+      this.bands[this.bands.length - 1].connect(this.master);
+      this.master.connect(this.stereoPanner);
+      this.stereoPanner.connect(this.analyser);
+      this.bands.forEach((b, i) => {
+        const target = this.eqEnabled ? this.eqGains[i] ?? 0 : 0;
+        b.gain.setTargetAtTime(target, this.ctx!.currentTime, 0.05);
+      });
+    }
+  }
+
+  getBitExact(): boolean {
+    return this.bitExact;
+  }
+
+  async setOutputSink(deviceId: string): Promise<boolean> {
+    this.outputSinkId = deviceId;
+    const ctx = this.ctx;
+    if (!ctx) return false;
+    const anyCtx = ctx as unknown as { setSinkId?: (id: string) => Promise<void> };
+    if (typeof anyCtx.setSinkId === "function") {
+      try {
+        await anyCtx.setSinkId(deviceId);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async listOutputDevices(): Promise<MediaDeviceInfo[]> {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return [];
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return all.filter((d) => d.kind === "audiooutput");
+    } catch {
+      return [];
+    }
+  }
+
+  getOutputSinkId(): string {
+    return this.outputSinkId;
+  }
+
+  /** Preload the upcoming track into the idle slot. */
+  armNext(track: Track | null) {
+    this.armed = track;
+    if (!track || this.fading || !this.ctx) return;
+    const idle = this.slots[1 - this.active];
+    if (this.slots[this.active].el.dataset.trackId === track.id) return;
+    if (idle.el.dataset.trackId !== track.id) {
+      idle.el.src = track.src;
+      idle.el.dataset.trackId = track.id;
+      idle.el.playbackRate = this.cfg.speed;
+      try {
+        idle.el.load();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private beginCrossfade() {
+    if (!this.ctx || !this.armed) return;
+    const ctx = this.ctx;
+    const outIdx = this.active;
+    const inIdx = 1 - outIdx;
+    const out = this.slots[outIdx];
+    const inc = this.slots[inIdx];
+    const upcoming = this.armed;
+    const remaining = Math.max(0.4, (out.el.duration || 0) - out.el.currentTime);
+    const dur = Math.max(0.4, Math.min(this.cfg.crossfade, remaining));
+    if (inc.el.dataset.trackId !== upcoming.id) {
+      inc.el.src = upcoming.src;
+      inc.el.dataset.trackId = upcoming.id;
+    }
+    try {
+      inc.el.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+    inc.el.playbackRate = this.cfg.speed;
+    const t = ctx.currentTime;
+    inc.gain.gain.cancelScheduledValues(t);
+    inc.gain.gain.setValueAtTime(0.0001, t);
+    inc.gain.gain.exponentialRampToValueAtTime(1, t + dur);
+    out.gain.gain.cancelScheduledValues(t);
+    out.gain.gain.setValueAtTime(Math.max(0.0001, Math.min(1, out.gain.gain.value || 1)), t);
+    out.gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    void inc.el.play().catch(() => undefined);
+
+    this.fading = true;
+    this.emit(true);
+    this.fadeTimer = window.setTimeout(() => {
+      if (!this.ctx) return;
+      out.el.pause();
+      out.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+      out.gain.gain.setValueAtTime(1, this.ctx.currentTime);
+      this.active = inIdx;
+      this.current = upcoming;
+      this.armed = null;
+      this.fading = false;
+      this.emit(true);
+      this.onAdvance?.("crossfade");
+    }, dur * 1000);
+  }
+
+  private handleEnded(idx: number) {
+    if (!this.ctx) return;
+    if (idx !== this.active) return;
+    if (this.fading) return;
+    const idleIdx = 1 - this.active;
+    const idle = this.slots[idleIdx];
+    if (this.cfg.gapless && this.armed && idle.el.dataset.trackId === this.armed.id && idle.el.readyState >= 2) {
+      const upcoming = this.armed;
+      try {
+        idle.el.currentTime = 0;
+      } catch {
+        /* ignore */
+      }
+      idle.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+      idle.gain.gain.setValueAtTime(1, this.ctx.currentTime);
+      const from = this.slots[this.active];
+      from.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+      from.gain.gain.setValueAtTime(1, this.ctx.currentTime);
+      void idle.el.play().catch(() => undefined);
+      this.active = idleIdx;
+      this.current = upcoming;
+      this.armed = null;
+      this.emit(true);
+      this.onAdvance?.("gapless");
+      return;
+    }
+    this.stopClock();
+    this.emit(true);
+    this.onEnded?.();
+  }
+
+  private checkSilence() {
+    if (!this.analyser) return;
+    const now = performance.now();
+    if (now - this.lastSilenceCheck < 220) return;
+    this.lastSilenceCheck = now;
+    const buf = new Uint8Array(this.analyser.fftSize);
+    this.analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const x = (buf[i] - 128) / 128;
+      sum += x * x;
+    }
+    const rms = Math.sqrt(sum / buf.length);
+    const el = this.slots[this.active]?.el;
+    if (!el) return;
+    if (rms < 0.0022) {
+      if (this.silenceSince === null) this.silenceSince = now;
+      else if (now - this.silenceSince > 900 && el.currentTime > 2 && el.currentTime < el.duration - 3) {
+        this.seek(el.currentTime + 2);
+        this.silenceSince = now;
+      }
+    } else {
+      this.silenceSince = null;
+    }
+  }
+
+  /** Live FFT bins for the visualizer. */
+  getSpectrum(): Uint8Array {
+    if (!this.analyser) return new Uint8Array(0);
+    this.analyser.getByteFrequencyData(this.spectrum);
+    return this.spectrum;
+  }
+
+  /** RMS and peak of what is actually leaving the graph, in dBFS. */
+  private levels(): { rmsDb: number | null; peakDb: number | null } {
+    if (!this.analyser) return { rmsDb: null, peakDb: null };
+    const buf = new Float32Array(this.analyser.fftSize);
+    this.analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const x = buf[i];
+      sum += x * x;
+      const a = Math.abs(x);
+      if (a > peak) peak = a;
+    }
+    const toDb = (v: number) => (v > 0 ? 20 * Math.log10(v) : Number.NEGATIVE_INFINITY);
+    return { rmsDb: toDb(Math.sqrt(sum / buf.length)), peakDb: toDb(peak) };
+  }
+
+  diagnostics() {
+    const el = this.slots[this.active]?.el;
+    const src = this.ytMode && this.ytVideoId
+      ? `https://www.youtube.com/watch?v=${this.ytVideoId}`
+      : (el?.currentSrc || this.current?.src || "");
+    const format = this.ytMode ? "YouTube (full song)" : (/\.m4a|\.mp4/i.test(src) ? "AAC (MPEG-4)" : /\.mp3/i.test(src) ? "MP3" : /\.flac/i.test(src) ? "FLAC" : /\.wav/i.test(src) ? "WAV" : "AAC");
+    const levels = this.levels();
+    return {
+      format,
+      sampleRate: this.ctx?.sampleRate ?? 0,
+      channels: this.analyser?.channelCount ?? 2,
+      state: this.ctx?.state ?? "idle",
+      buffered: el?.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0,
+      readyState: el?.readyState ?? 0,
+      playbackRate: el?.playbackRate ?? 1,
+      source: src,
+      // The Web Audio graph and its output, for the Audio Pipeline panel.
+      graphSampleRate: this.ctx?.sampleRate ?? 0,
+      baseLatency: this.ctx?.baseLatency ?? null,
+      outputLatency: this.ctx?.outputLatency ?? null,
+      maxChannelCount: this.ctx?.destination.maxChannelCount ?? null,
+      mastered: this.master?.gain.value ?? null,
+      eqEnabled: this.eqEnabled,
+      bitExact: this.bitExact,
+      stereoWidth: this.stereoWidth,
+      outputSinkId: this.outputSinkId,
+      slots: this.slots.length,
+      armed: Boolean(this.armed),
+      rmsDb: levels.rmsDb,
+      peakDb: levels.peakDb,
+    };
+  }
+}
+
+export const engine = new AudioEngine();

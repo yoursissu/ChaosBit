@@ -1,0 +1,3 @@
+-keep class kotlinx.serialization.** { *; }
+-keep class androidx.media3.** { *; }
+-keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature

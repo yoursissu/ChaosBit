@@ -1,0 +1,155 @@
+/** Where a track comes from, attached when a regional catalog loads it. */
+export interface TrackOrigin {
+  /** ISO 3166-1 alpha-2, e.g. "NG". Never an IP or any network identifier. */
+  country: string;
+  countryName: string;
+  flag: string;
+  region: string;
+  /** The local scene the track was surfaced from, e.g. "Afrobeats". */
+  scene: string;
+  kind: "local" | "cross-border" | "discovery";
+}
+
+export interface Track {
+  id: string;
+  /** Present only for tracks loaded through a regional catalog. */
+  origin?: TrackOrigin;
+  title: string;
+  artist: string;
+  album: string;
+  artwork: string;
+  duration: number;
+  src: string;
+  youtubeId?: string;
+  genre?: string;
+  year?: string;
+  explicit?: boolean;
+  artistId?: string;
+  albumId?: string;
+  local?: boolean;
+}
+
+export type RepeatMode = "off" | "all" | "one";
+
+export type ThemeMode = "dark" | "light" | "system";
+
+export type Quality = "high" | "balanced" | "saver";
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  tracks: Track[];
+  createdAt: number;
+  cover?: string;
+}
+
+export interface Settings {
+  theme: ThemeMode;
+  qualityWifi: Quality;
+  qualityMobile: Quality;
+  crossfade: number;
+  gapless: boolean;
+  speed: number;
+  volume: number;
+  muted: boolean;
+  repeat: RepeatMode;
+  shuffle: boolean;
+  eqEnabled: boolean;
+  eqGains: number[];
+  eqPreset: string;
+  skipSilence: boolean;
+  animatedCanvas: boolean;
+  dynamicTheme: boolean;
+  visualizer: boolean;
+  sleepTimer: number | null;
+  sleepMode: "minutes" | "track";
+  navGlass: number;
+}
+
+export interface AlbumRef {
+  id: string;
+  name: string;
+  artist: string;
+  artwork: string;
+}
+
+export interface ArtistRef {
+  id: string;
+  name: string;
+  artwork: string;
+}
+
+export interface LyricLine {
+  time: number;
+  text: string;
+  words: { text: string; time: number }[];
+}
+
+/** A country's music identity: what to search, how it sounds, who is nearby. */
+export interface RegionProfile {
+  code: string;
+  name: string;
+  flag: string;
+  region: string;
+  languages: string[];
+  /** Search terms that surface the country's own scenes. */
+  scenes: string[];
+  /** Normalised genre families, used for cross-border cohesion matching. */
+  genres: string[];
+  moods: string[];
+  tempo: "slow" | "mid" | "upbeat";
+  /** Countries that blend naturally with this one. */
+  neighbors: string[];
+}
+
+export type BlendPresetId = "local-heavy" | "balanced" | "discovery";
+
+/** Every knob the cross-border mix builder reads. */
+export interface CrossBorderMixConfig {
+  preset: BlendPresetId;
+  /** 0–1 shares; the three always sum to 1. */
+  localShare: number;
+  crossBorderShare: number;
+  discoveryShare: number;
+  /** ISO codes blended in beside the home country. */
+  partnerCountries: string[];
+  matchGenre: boolean;
+  matchMood: boolean;
+  matchTempo: boolean;
+  size: number;
+}
+
+/** One slot of a generated cross-border queue. */
+export interface BlendedQueueItem {
+  track: Track;
+  origin: TrackOrigin;
+  group: TrackOrigin["kind"];
+  /** Zero-based position in the finished queue. */
+  slot: number;
+  /** Share of the mix this group was allotted, 0–1. */
+  weight: number;
+  /** 0–1 scene/era/tempo closeness to the home country (cross-border only). */
+  cohesion: number;
+}
+
+export interface ViewState {
+  type:
+    | "home"
+    | "search"
+    | "explore"
+    | "library"
+    | "liked"
+    | "playlist"
+    | "album"
+    | "artist"
+    | "downloads"
+    | "stats"
+    | "settings"
+    | "notifications"
+    | "spotify"
+    | "youtube";
+  id?: string;
+  query?: string;
+  title?: string;
+}

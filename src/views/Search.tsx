@@ -1,0 +1,200 @@
+import { useEffect, useRef, useState } from "react";
+import { Search as SearchIcon, Play, X, Loader, Mic2 } from "lucide-react";
+import { searchEverything } from "../lib/api";
+import type { AlbumRef, ArtistRef, Track } from "../types";
+import { useApp } from "../state/store";
+import { TrackList } from "../components/TrackList";
+import { ArtworkCard, Section, Shelf } from "../components/Cards";
+
+const RECENT_KEY = "chaosbit:recent-searches";
+
+export function SearchView() {
+  const { view, playTracks, navigate } = useApp();
+  const [term, setTerm] = useState(view.query ?? "");
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [artists, setArtists] = useState<ArtistRef[]>([]);
+  const [albums, setAlbums] = useState<AlbumRef[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [recent, setRecent] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  });
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (view.query !== undefined) setTerm(view.query);
+  }, [view.query]);
+
+  useEffect(() => {
+    const q = term.trim();
+    if (q.length < 2) {
+      setTracks([]);
+      setArtists([]);
+      setAlbums([]);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const id = window.setTimeout(async () => {
+      try {
+        const result = await searchEverything(q);
+        if (cancelled) return;
+        setTracks(result.tracks);
+        setArtists(result.artists.slice(0, 8));
+        setAlbums(result.albums.slice(0, 8));
+        setRecent((prev) => {
+          const next = [q, ...prev.filter((r) => r.toLowerCase() !== q.toLowerCase())].slice(0, 8);
+          try {
+            localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+          } catch {
+            /* ignore */
+          }
+          return next;
+        });
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Search failed");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 380);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [term]);
+
+  const hasResults = tracks.length > 0 || albums.length > 0 || artists.length > 0;
+
+  return (
+    <div className="view">
+      <div className="search-bar">
+        <SearchIcon size={18} className="search-icon" />
+        <input
+          ref={inputRef}
+          value={term}
+          onChange={(e) => setTerm(e.target.value)}
+          placeholder="Search songs, artists, albums…"
+          aria-label="Search"
+        />
+        {loading && <Loader size={16} className="spin" />}
+        {term && (
+          <button className="icon-btn" onClick={() => setTerm("")} aria-label="Clear search">
+            <X size={16} />
+          </button>
+        )}
+      </div>
+
+      {!term && (
+        <>
+          <Section title="Browse orbitals" subtitle="Pick a direction">
+            <div className="chip-row">
+              {["Lo-fi", "Synthwave", "Hip hop", "Jazz", "Ambient", "Rock", "R&B", "Classical", "Drum & bass", "Indie"].map(
+                (chip) => (
+                  <button key={chip} className="chip" onClick={() => setTerm(chip)}>
+                    {chip}
+                  </button>
+                )
+              )}
+            </div>
+          </Section>
+          {recent.length > 0 && (
+            <Section title="Recent searches">
+              <div className="chip-row">
+                {recent.map((r) => (
+                  <button key={r} className="chip ghost" onClick={() => setTerm(r)}>
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </Section>
+          )}
+          <div className="search-hint">
+            <Mic2 size={16} /> Tip: lyrics for the current track live in Now Playing.
+          </div>
+        </>
+      )}
+
+      {error && <div className="error-box">{error}</div>}
+
+      {hasResults && (
+        <>
+          {tracks[0] && (
+            <div className="top-result">
+              <div>
+                <span className="eyebrow">Top result</span>
+                <h2>{tracks[0].title}</h2>
+                <p>{tracks[0].artist}</p>
+              </div>
+              <div className="top-result-art">
+                {tracks[0].artwork ? <img src={tracks[0].artwork} alt="" /> : <div className="art-fallback" />}
+              </div>
+              <button className="pill-btn accent" onClick={() => playTracks(tracks, 0, `Search: ${term}`)}>
+                <Play size={15} fill="currentColor" /> Play
+              </button>
+            </div>
+          )}
+
+          {tracks.length > 0 && (
+            <Section
+              title="Songs"
+              action={
+                <button className="pill-btn ghost" onClick={() => playTracks(tracks, 0, `Search: ${term}`)}>
+                  <Play size={13} fill="currentColor" /> Play all
+                </button>
+              }
+            >
+              <TrackList tracks={tracks.slice(0, 20)} label={`Search: ${term}`} compact />
+            </Section>
+          )}
+
+          {artists.length > 0 && (
+            <Section title="Artists">
+              <Shelf>
+                {artists.map((a) => (
+                  <ArtworkCard
+                    key={a.id}
+                    round
+                    title={a.name}
+                    subtitle="Artist"
+                    artwork={a.artwork}
+                    onOpen={() => navigate({ type: "artist", id: a.id, query: a.name, title: a.name })}
+                  />
+                ))}
+              </Shelf>
+            </Section>
+          )}
+
+          {albums.length > 0 && (
+            <Section title="Albums">
+              <Shelf>
+                {albums.map((al) => (
+                  <ArtworkCard
+                    key={al.id}
+                    title={al.name}
+                    subtitle={al.artist}
+                    artwork={al.artwork}
+                    onOpen={() => navigate({ type: "album", id: al.id, title: al.name })}
+                  />
+                ))}
+              </Shelf>
+            </Section>
+          )}
+        </>
+      )}
+
+      {!loading && term.trim().length >= 2 && !hasResults && !error && (
+        <div className="empty-state">No results for “{term}”. Try another spelling or a different artist.</div>
+      )}
+    </div>
+  );
+}

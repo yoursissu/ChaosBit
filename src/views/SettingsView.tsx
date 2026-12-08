@@ -1,0 +1,765 @@
+import { useState } from "react";
+import {
+  Activity,
+  Cloud,
+  Copy,
+  Download,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+  Moon,
+  Keyboard,
+  Info,
+  Smartphone,
+  Upload,
+  Wifi,
+  KeyRound,
+  LogIn,
+} from "lucide-react";
+import { useApp } from "../state/store";
+import { AudioPipeline, PipelineSummary } from "../components/AudioPipeline";
+import { EQ_PRESETS } from "../lib/eqPresets";
+import { useInstallPrompt } from "../lib/install";
+import { networkLabel } from "../lib/network";
+import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
+import {
+  listSources,
+  saveSource,
+  deleteSource,
+  newSourceId,
+  normalizeBase,
+  healthCheck,
+  testSource,
+  type Source,
+} from "../lib/sources";
+import type { Quality } from "../types";
+
+const QUALITY_CHOICES: { value: Quality; label: string }[] = [
+  { value: "high", label: "High" },
+  { value: "balanced", label: "Balanced" },
+  { value: "saver", label: "Saver" },
+];
+
+const TIER_LABEL: Record<Quality, string> = { high: "High", balanced: "Balanced", saver: "Data saver" };
+const TIER_DETAIL: Record<Quality, string> = {
+  high: "600 px artwork · preload on",
+  balanced: "300 px artwork · preload on",
+  saver: "100 px artwork · no preload",
+};
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  hint?: string;
+}) {
+  return (
+    <label className="setting-row">
+      <span className="setting-text">
+        <strong>{label}</strong>
+        {hint && <em>{hint}</em>}
+      </span>
+      <button
+        className={`switch ${checked ? "on" : ""}`}
+        onClick={() => onChange(!checked)}
+        aria-pressed={checked}
+        aria-label={label}
+        type="button"
+      >
+        <span />
+      </button>
+    </label>
+  );
+}
+
+export function SettingsView() {
+  const {
+    settings,
+    updateSettings,
+    setEqOpen,
+    removeDownload,
+    downloads,
+    toast,
+    clearHistory,
+    setSleepTimer,
+    network,
+    audioTier,
+    cloud,
+    backupToCloud,
+    restoreFromCloud,
+    linkSyncCode,
+    authConfigured,
+    account,
+    signInWithGoogle,
+    signOutAccount,
+  } = useApp();
+  const [codeInput, setCodeInput] = useState("");
+  const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [scrobbleCfg, setScrobbleCfg] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("chaosbit:scrobble:v1") ?? "{}") as {
+        lastfmApiKey?: string;
+        lastfmApiSecret?: string;
+        lastfmSessionKey?: string;
+        listenbrainzToken?: string;
+      };
+    } catch {
+      return {};
+    }
+  });
+  const [sources, setSources] = useState<Source[]>(() => listSources());
+  const [srcForm, setSrcForm] = useState<Partial<Source> | null>(null);
+  const [srcBusy, setSrcBusy] = useState<string | null>(null);
+  const { canInstall, installed, promptInstall } = useInstallPrompt();
+
+  const applySleep = (minutes: number | null, mode: "minutes" | "track" = "minutes") => {
+    setSleepTimer(minutes, mode);
+  };
+
+  const updateScrobble = (patch: Partial<typeof scrobbleCfg>) => {
+    const next = { ...scrobbleCfg, ...patch };
+    setScrobbleCfg(next);
+    try {
+      localStorage.setItem("chaosbit:scrobble:v1", JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+    setScrobbleConfig(next);
+  };
+
+  const exportLibrary = () => {
+    const raw = localStorage.getItem("chaosbit:state:v1") ?? "{}";
+    const blob = new Blob([raw], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `chaosbit-library-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Library exported");
+  };
+
+  return (
+    <div className="view">
+      <header className="view-head">
+        <h1>Settings</h1>
+        <p>Playback, audio and appearance. Everything lives on this device until you back the library up to the cloud.</p>
+      </header>
+
+      <section className="settings-card">
+        <h2>Playback</h2>
+        <label className="setting-row slider-row">
+          <span className="setting-text">
+            <strong>Crossfade</strong>
+            <em>{settings.crossfade === 0 ? "Off — tracks change at the end" : `${settings.crossfade}s of overlap between tracks`}</em>
+          </span>
+          <input
+            className="range"
+            type="range"
+            min={0}
+            max={12}
+            step={0.5}
+            value={settings.crossfade}
+            onChange={(e) => updateSettings({ crossfade: parseFloat(e.target.value) })}
+            style={{
+              background: `linear-gradient(to right, var(--accent) ${(settings.crossfade / 12) * 100}%, var(--track) ${(settings.crossfade / 12) * 100}%)`,
+            }}
+          />
+        </label>
+        <Toggle
+          label="Gapless playback"
+          hint="Start the next track in the preloaded slot the instant this one ends."
+          checked={settings.gapless}
+          onChange={(v) => updateSettings({ gapless: v })}
+        />
+        <Toggle
+          label="Skip silence"
+          hint="Detect long silent stretches and jump over them."
+          checked={settings.skipSilence}
+          onChange={(v) => updateSettings({ skipSilence: v })}
+        />
+        <label className="setting-row slider-row">
+          <span className="setting-text">
+            <strong>Playback speed</strong>
+            <em>{settings.speed.toFixed(2)}× — pitch-preserving</em>
+          </span>
+          <input
+            className="range"
+            type="range"
+            min={0.5}
+            max={2}
+            step={0.05}
+            value={settings.speed}
+            onChange={(e) => updateSettings({ speed: parseFloat(e.target.value) })}
+            style={{
+              background: `linear-gradient(to right, var(--accent) ${((settings.speed - 0.5) / 1.5) * 100}%, var(--track) ${((settings.speed - 0.5) / 1.5) * 100}%)`,
+            }}
+          />
+        </label>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Repeat</strong>
+            <em>Loop the queue or the current track</em>
+          </span>
+          <div className="segmented">
+            {(["off", "all", "one"] as const).map((mode) => (
+              <button
+                key={mode}
+                className={settings.repeat === mode ? "active" : ""}
+                onClick={() => updateSettings({ repeat: mode })}
+              >
+                {mode === "off" ? "Off" : mode === "all" ? "All" : "One"}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>Audio</h2>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Equalizer</strong>
+            <em>
+              {settings.eqEnabled ? `Active — ${settings.eqPreset} preset` : "Bypassed"} · 10 bands, ±12 dB
+            </em>
+          </span>
+          <div className="row-actions">
+            <button className="pill-btn" onClick={() => setEqOpen(true)}>
+              <SlidersHorizontal size={14} /> Open EQ
+            </button>
+            <button
+              className={`switch ${settings.eqEnabled ? "on" : ""}`}
+              onClick={() => updateSettings({ eqEnabled: !settings.eqEnabled })}
+              aria-label="Enable equalizer"
+            >
+              <span />
+            </button>
+          </div>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Audio pipeline</strong>
+            <PipelineSummary />
+          </span>
+          <button className="pill-btn" onClick={() => setPipelineOpen(true)}>
+            <Activity size={14} /> Inspect
+          </button>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Quick presets</strong>
+            <em>Tap to apply instantly</em>
+          </span>
+          <div className="chip-row small">
+            {EQ_PRESETS.slice(0, 6).map((p) => (
+              <button
+                key={p.name}
+                className={`chip ${settings.eqPreset === p.name ? "active" : ""}`}
+                onClick={() => updateSettings({ eqGains: p.gains, eqPreset: p.name, eqEnabled: true })}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Sleep timer</strong>
+            <em>Pause automatically</em>
+          </span>
+          <div className="chip-row small">
+            {[15, 30, 60].map((m) => (
+              <button key={m} className="chip" onClick={() => applySleep(m)}>
+                <Moon size={12} /> {m}m
+              </button>
+            ))}
+            <button className="chip" onClick={() => applySleep(0, "track")}>
+              After track
+            </button>
+            <button className="chip ghost" onClick={() => applySleep(null)}>
+              Off
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <Wifi size={16} /> Network &amp; audio quality
+        </h2>
+        <p className="settings-note">
+          Streams are a single fixed bitrate, so this profile governs the two places ChaosBit actually spends data:
+          artwork resolution and whether the next track is preloaded for crossfade.
+        </p>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Current connection</strong>
+            <em>
+              {networkLabel(network)} · {TIER_LABEL[audioTier]} profile
+              {network.saveData ? " · browser Data Saver on" : ""}
+            </em>
+          </span>
+          <span className="badge ghost">{TIER_DETAIL[audioTier]}</span>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>On Wi-Fi</strong>
+            <em>Applied to Wi-Fi and Ethernet connections</em>
+          </span>
+          <div className="segmented">
+            {QUALITY_CHOICES.map((q) => (
+              <button
+                key={q.value}
+                className={settings.qualityWifi === q.value ? "active" : ""}
+                onClick={() => updateSettings({ qualityWifi: q.value })}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>On mobile data</strong>
+            <em>Applied to cellular connections</em>
+          </span>
+          <div className="segmented">
+            {QUALITY_CHOICES.map((q) => (
+              <button
+                key={q.value}
+                className={settings.qualityMobile === q.value ? "active" : ""}
+                onClick={() => updateSettings({ qualityMobile: q.value })}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+
+      <section className="settings-card">
+        <h2>Appearance</h2>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Theme</strong>
+            <em>Frosted-glass Material 3 surfaces in a light or dark ramp</em>
+          </span>
+          <div className="segmented">
+            {(["dark", "light", "system"] as const).map((mode) => (
+              <button
+                key={mode}
+                className={settings.theme === mode ? "active" : ""}
+                onClick={() => updateSettings({ theme: mode })}
+              >
+                {mode === "dark" ? "Dark" : mode === "light" ? "Light" : "System"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="setting-row slider-row">
+          <span className="setting-text">
+            <strong>Liquid glass</strong>
+            <em>
+              {settings.navGlass === 0
+                ? "Off — a flat, opaque nav bar"
+                : `${settings.navGlass}% refraction on the floating nav bar`}
+            </em>
+          </span>
+          <input
+            className="range"
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={settings.navGlass}
+            aria-label="Liquid glass intensity"
+            onChange={(e) => updateSettings({ navGlass: Number(e.target.value) })}
+            style={{
+              background: `linear-gradient(to right, var(--accent) ${settings.navGlass}%, var(--track) ${settings.navGlass}%)`,
+            }}
+          />
+        </label>
+        <Toggle
+          label="Dynamic theming"
+          hint="Pull the accent colour from the current album artwork."
+          checked={settings.dynamicTheme}
+          onChange={(v) => updateSettings({ dynamicTheme: v })}
+        />
+        <Toggle
+          label="Animated canvas"
+          hint="Live waveform in the now-playing screen."
+          checked={settings.animatedCanvas}
+          onChange={(v) => updateSettings({ animatedCanvas: v })}
+        />
+        <Toggle
+          label="Bar visualizer"
+          hint="Slim spectrum behind the player bar."
+          checked={settings.visualizer}
+          onChange={(v) => updateSettings({ visualizer: v })}
+        />
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <Smartphone size={16} /> Install
+        </h2>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Install ChaosBit</strong>
+            <em>
+              {installed
+                ? "Installed — ChaosBit now opens in its own window from your home screen or app menu."
+                : canInstall
+                  ? "Add ChaosBit to your device: full-screen window, its own icon, offline shell."
+                  : "Use your browser's install option — Chrome/Edge: the install icon in the address bar; Safari: Share → Add to Home Screen."}
+            </em>
+          </span>
+          {installed ? (
+            <span className="badge">Installed</span>
+          ) : (
+            <button className="pill-btn accent" disabled={!canInstall} onClick={() => void promptInstall()}>
+              <Download size={14} /> {canInstall ? "Install app" : "Not offered yet"}
+            </button>
+          )}
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Offline app shell</strong>
+            <em>
+              A service worker keeps the interface cached, so ChaosBit opens without a connection. Saved downloads stay
+              playable because they live in IndexedDB on this device.
+            </em>
+          </span>
+          <span className="badge ghost">service worker</span>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <KeyRound size={16} /> Account
+        </h2>
+        {account ? (
+          <>
+            <div className="setting-row">
+              <span className="account-chip">
+                {account.avatar ? (
+                  <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
+                ) : (
+                  <span className="account-fallback">{account.name.slice(0, 1).toUpperCase()}</span>
+                )}
+                <span className="setting-text">
+                  <strong>{account.name}</strong>
+                  <em>{account.email}</em>
+                </span>
+              </span>
+              <button className="pill-btn" onClick={() => void signOutAccount()}>
+                Sign out
+              </button>
+            </div>
+            <p className="settings-note">
+              Signed in with Google through Supabase. Cloud sync now attaches this library to your account, so another
+              device signed into the same account can restore it without the sync code.
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="setting-row">
+              <span className="setting-text">
+                <strong>Sign in with Google</strong>
+                <em>
+                  {authConfigured
+                    ? "Attach your library backup to your Google account."
+                    : "Supabase is not configured in this build."}
+                </em>
+              </span>
+              <button className="pill-btn accent" disabled={!authConfigured} onClick={() => void signInWithGoogle()}>
+                <LogIn size={14} /> Continue with Google
+              </button>
+            </div>
+            <p className="settings-note">
+              Requires the Google provider in Supabase (Authentication → Providers → Google) backed by a Google Cloud
+              OAuth client. Until that exists, this button reports the provider error rather than pretending to sign in.
+            </p>
+          </>
+        )}
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <Cloud size={16} /> Cloud sync
+        </h2>
+        <p className="settings-note">
+          Liked songs, playlists, listening history and settings are backed up to Supabase under a private sync code.
+          Enter the same code on another device to pull that library down. Offline downloads stay on each device.
+        </p>
+        {cloud.configured ? (
+          <>
+            <div className="setting-row">
+              <span className="setting-text">
+                <strong>{cloud.busy ? "Syncing…" : "Library backup"}</strong>
+                <em>
+                  {cloud.error
+                    ? cloud.error
+                    : cloud.lastSync
+                      ? `Last synced ${new Date(cloud.lastSync).toLocaleString()}`
+                      : "No backup from this device yet"}
+                </em>
+              </span>
+              <div className="row-actions">
+                <button className="pill-btn accent" disabled={cloud.busy} onClick={() => void backupToCloud()}>
+                  <Upload size={14} /> Back up
+                </button>
+                <button
+                  className="pill-btn"
+                  disabled={cloud.busy}
+                  onClick={() => {
+                    if (window.confirm("Replace this device's library with the cloud copy?")) void restoreFromCloud();
+                  }}
+                >
+                  <Download size={14} /> Restore
+                </button>
+              </div>
+            </div>
+            <div className="setting-row">
+              <span className="setting-text">
+                <strong>Sync code</strong>
+                <em>Keep it private — it is the only key to your backup.</em>
+              </span>
+              <div className="row-actions">
+                <code className="sync-code">{cloud.syncCode}</code>
+                <button
+                  className="pill-btn"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(cloud.syncCode)
+                      .then(() => toast("Sync code copied"))
+                      .catch(() => toast("Could not copy — select the code manually"));
+                  }}
+                >
+                  <Copy size={14} /> Copy
+                </button>
+              </div>
+            </div>
+            <div className="setting-row">
+              <span className="setting-text">
+                <strong>Use another code</strong>
+                <em>Paste the code from your other device, then Restore.</em>
+              </span>
+              <form
+                className="sync-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (linkSyncCode(codeInput)) setCodeInput("");
+                  else toast("That does not look like a sync code");
+                }}
+              >
+                <input
+                  className="sync-input"
+                  value={codeInput}
+                  onChange={(e) => setCodeInput(e.target.value)}
+                  placeholder="32-character sync code"
+                  aria-label="Sync code"
+                  spellCheck={false}
+                />
+                <button className="pill-btn" type="submit" disabled={codeInput.trim().length < 24}>
+                  Link
+                </button>
+              </form>
+            </div>
+          </>
+        ) : (
+          <div className="setting-row">
+            <span className="setting-text">
+              <strong>Not configured</strong>
+              <em>Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to connect this build to Supabase.</em>
+            </span>
+            <span className="badge ghost">offline only</span>
+          </div>
+        )}
+      </section>
+
+      <section className="settings-card">
+        <h2>Scrobbling</h2>
+        <p className="settings-note">
+          Send now-playing and scrobble events to Last.fm and ListenBrainz. Leave fields blank to disable a service.
+        </p>
+        <div className="setting-row">
+          <span className="setting-text"><strong>Last.fm API key</strong></span>
+          <input className="sync-input" value={scrobbleCfg.lastfmApiKey ?? ""} onChange={(e) => updateScrobble({ lastfmApiKey: e.target.value })} placeholder="API key" />
+        </div>
+        <div className="setting-row">
+          <span className="setting-text"><strong>Last.fm API secret</strong></span>
+          <input className="sync-input" type="password" value={scrobbleCfg.lastfmApiSecret ?? ""} onChange={(e) => updateScrobble({ lastfmApiSecret: e.target.value })} placeholder="API secret" />
+        </div>
+        <div className="setting-row">
+          <span className="setting-text"><strong>Last.fm session key</strong><em>Obtain via Last.fm auth flow</em></span>
+          <input className="sync-input" value={scrobbleCfg.lastfmSessionKey ?? ""} onChange={(e) => updateScrobble({ lastfmSessionKey: e.target.value })} placeholder="Session key" />
+        </div>
+        <div className="setting-row">
+          <span className="setting-text"><strong>ListenBrainz token</strong></span>
+          <input className="sync-input" type="password" value={scrobbleCfg.listenbrainzToken ?? ""} onChange={(e) => updateScrobble({ listenbrainzToken: e.target.value })} placeholder="User token" />
+        </div>
+        <div className="setting-row">
+          <span className="setting-text"><strong>Status</strong></span>
+          <span className="badge ghost">
+            Last.fm {scrobbleConfigured().lastfm ? "on" : "off"} · ListenBrainz {scrobbleConfigured().listenbrainz ? "on" : "off"}
+          </span>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>Pluggable sources</h2>
+        <p className="settings-note">
+          Register module sources (audio catalogs or metadata providers). Health-check pings the base URL; Test hits
+          <code> /search?q=...</code>.
+        </p>
+        {sources.map((s) => (
+          <div key={s.id} className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <span className="setting-text">
+                <strong>{s.name}</strong>
+                <em>{s.baseUrl} · {s.type}{s.enabled ? "" : " · disabled"}</em>
+              </span>
+              <div className="row-actions">
+                <button className="pill-btn" disabled={srcBusy === s.id} onClick={async () => { setSrcBusy(s.id); await healthCheck(s); setSources(listSources()); setSrcBusy(null); toast("Health check done"); }}>
+                  Health
+                </button>
+                <button className="pill-btn" disabled={srcBusy === s.id} onClick={async () => { setSrcBusy(s.id); const r = await testSource(s); setSources(listSources()); setSrcBusy(null); toast(r.message); }}>
+                  Test
+                </button>
+                <button className="pill-btn" onClick={() => setSrcForm(s)}>Edit</button>
+                <button className="pill-btn danger" onClick={() => { deleteSource(s.id); setSources(listSources()); toast("Source removed"); }}>Remove</button>
+              </div>
+            </div>
+            {s.lastHealth && (
+              <em style={{ fontSize: 12, color: s.lastHealth.ok ? "var(--accent)" : "#ff9a9a" }}>
+                {s.lastHealth.ok ? "✓" : "✗"} {s.lastHealth.message} · {new Date(s.lastHealth.at).toLocaleTimeString()}
+              </em>
+            )}
+          </div>
+        ))}
+        {srcForm ? (
+          <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <input className="sync-input" placeholder="Name" value={srcForm.name ?? ""} onChange={(e) => setSrcForm({ ...srcForm, name: e.target.value })} />
+            <input className="sync-input" placeholder="Base URL (https://...)" value={srcForm.baseUrl ?? ""} onChange={(e) => setSrcForm({ ...srcForm, baseUrl: e.target.value })} />
+            <select className="sync-input" value={srcForm.type ?? "generic"} onChange={(e) => setSrcForm({ ...srcForm, type: e.target.value as Source["type"] })}>
+              <option value="generic">generic</option>
+              <option value="subsonic">subsonic</option>
+              <option value="custom">custom</option>
+            </select>
+            <label className="setting-row">
+              <span className="setting-text"><strong>Enabled</strong></span>
+              <button className={`switch ${srcForm.enabled !== false ? "on" : ""}`} onClick={() => setSrcForm({ ...srcForm, enabled: srcForm.enabled === false })} type="button"><span /></button>
+            </label>
+            <div className="row-actions">
+              <button className="pill-btn accent" onClick={() => {
+                const src: Source = {
+                  id: srcForm.id ?? newSourceId(),
+                  name: (srcForm.name ?? "").trim() || "Untitled source",
+                  baseUrl: normalizeBase(srcForm.baseUrl ?? ""),
+                  type: (srcForm.type as Source["type"]) ?? "generic",
+                  headers: srcForm.headers ?? {},
+                  enabled: srcForm.enabled !== false,
+                };
+                saveSource(src);
+                setSources(listSources());
+                setSrcForm(null);
+                toast("Source saved");
+              }}>Save</button>
+              <button className="pill-btn" onClick={() => setSrcForm(null)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <button className="pill-btn accent" onClick={() => setSrcForm({ enabled: true, type: "generic" })}>Add source</button>
+        )}
+      </section>
+
+      <section className="settings-card">
+        <h2>Storage</h2>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Offline downloads</strong>
+            <em>{Object.keys(downloads).length} tracks saved in this browser</em>
+          </span>
+          <button
+            className="pill-btn danger"
+            onClick={() => {
+              Object.keys(downloads).forEach((id) => void removeDownload(id));
+            }}
+          >
+            <Trash2 size={14} /> Remove all
+          </button>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Export library</strong>
+            <em>Liked songs, playlists and history as JSON</em>
+          </span>
+          <button className="pill-btn" onClick={exportLibrary}>
+            <Download size={14} /> Export
+          </button>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Reset</strong>
+            <em>Clear history and stats. Playlists are kept.</em>
+          </span>
+          <button className="pill-btn" onClick={clearHistory}>
+            <RotateCcw size={14} /> Reset stats
+          </button>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <Keyboard size={16} /> Shortcuts
+        </h2>
+        <div className="shortcut-grid">
+          {[
+            ["Space", "Play / pause"],
+            ["Shift + →", "Next track"],
+            ["Shift + ←", "Previous track"],
+            ["← / →", "Seek ±5s"],
+            ["↑ / ↓", "Volume"],
+            ["M", "Mute"],
+            ["L", "Like track"],
+            ["S", "Shuffle"],
+            ["R", "Cycle repeat"],
+            ["N", "Now playing"],
+            ["Q", "Queue"],
+            ["Esc", "Close panels"],
+          ].map(([key, action]) => (
+            <div className="shortcut" key={key}>
+              <kbd>{key}</kbd>
+              <span>{action}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="settings-card about">
+        <img src="/logo.jpg" alt="ChaosBit icon" className="about-logo" />
+        <div>
+          <h2>
+            <Info size={16} /> About ChaosBit
+          </h2>
+          <p>
+            A cosmic music streaming client with a dual-slot crossfade engine, gapless playback, a ten-band Web Audio
+            equalizer, synced lyrics and offline downloads. Music previews and metadata come from the Apple iTunes
+            catalog; lyrics from LRCLIB and Lyrics.ovh. ChaosBit hosts no media files.
+          </p>
+          <span className="badge ghost">Version 1.0.0 · Built for the browser</span>
+        </div>
+      </section>
+
+      {pipelineOpen && <AudioPipeline onClose={() => setPipelineOpen(false)} />}
+    </div>
+  );
+}

@@ -31,7 +31,7 @@ fun SettingsScreen() {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         Text("Cache", modifier = Modifier.padding(top = 12.dp))
         Text("Size: ${MediaCache.sizeBytes(ctx)} bytes")
-        Button(onClick = { MediaCache.clear(androidx.compose.ui.platform.LocalContext.current) }) { Text("Clear cache") }
+        Button(onClick = { MediaCache.clear(ctx) }) { Text("Clear cache") }
 
         Text("Diagnostics", modifier = Modifier.padding(top = 12.dp))
         if (errors.isEmpty()) Text("No errors recorded.") else errors.forEach { (f, m) -> Text("$f: $m") }

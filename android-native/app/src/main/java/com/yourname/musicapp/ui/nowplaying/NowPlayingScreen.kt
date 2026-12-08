@@ -56,7 +56,7 @@ fun NowPlayingScreen(controller: MediaController?) {
                     CoroutineScope(Dispatchers.IO).launch {
                         val req = ImageRequest.Builder(context).data(url).build()
                         val result = context.imageLoader.execute(req)
-                        val bmp = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                        val bmp = ((result as? coil3.request.SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                         if (bmp != null) {
                             val palette = Palette.from(bmp).generate()
                             val color = palette.getDominantColor(0xFF121212.toInt())

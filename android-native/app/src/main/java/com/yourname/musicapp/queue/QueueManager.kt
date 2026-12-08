@@ -29,8 +29,8 @@ class QueueManager(
         QueueTier.AUTOPLAY to mutableListOf(),
     )
 
-    var repeatMode: RepeatMode = RepeatMode.OFF
-    var shuffle: Boolean = false
+    var repeatModeState: RepeatMode = RepeatMode.OFF
+    var shuffleState: Boolean = false
 
     fun playSong(song: Song, contextSongs: List<Song> = emptyList()) {
         tiers[QueueTier.CONTEXT]?.clear()
@@ -71,7 +71,7 @@ class QueueManager(
     }
 
     fun setShuffle(enabled: Boolean) {
-        shuffle = enabled
+        shuffleState = enabled
         playerAdapter.setShuffle(enabled)
         if (enabled) {
             tiers[QueueTier.USER_QUEUE]?.shuffle()
@@ -81,7 +81,7 @@ class QueueManager(
     }
 
     fun setRepeatMode(mode: RepeatMode) {
-        repeatMode = mode
+        repeatModeState = mode
         val exoMode = when (mode) {
             RepeatMode.OFF -> 0
             RepeatMode.ALL -> 1

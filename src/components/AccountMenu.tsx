@@ -77,30 +77,6 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
 
   return (
     <div className="account-menu" role="menu" aria-label="ChaosBit menu">
-      <div className="menu-section">
-        {account ? (
-          <div className="account-chip menu-account">
-            {account.avatar ? (
-              <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
-            ) : (
-              <span className="account-fallback">{account.name.slice(0, 1).toUpperCase()}</span>
-            )}
-            <span className="setting-text">
-              <strong>{account.name}</strong>
-              <em>{account.email}</em>
-            </span>
-          </div>
-        ) : (
-          <button className="menu-action" role="menuitem" onClick={addAccount}>
-            <LogIn size={20} />
-            <span>Sign in with Google</span>
-            <em>{authConfigured ? "Google" : "Not configured"}</em>
-          </button>
-        )}
-      </div>
-
-      <div className="menu-divider" />
-
       <div className="quick-grid">
         <button className="quick-tile liked" role="menuitem" onClick={() => go(() => navigate({ type: "liked" }))}>
           <span className="qt-ico">
@@ -217,11 +193,36 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
       <div className="menu-divider" />
 
       <div className="menu-section">
-        <span className="menu-section-label">Add Account</span>
-        <button className="menu-action" role="menuitem" onClick={addAccount}>
-          <UserPlus size={20} />
-          <span>Add Account</span>
-        </button>
+        <span className="menu-section-label">Google Account</span>
+        {account ? (
+          <>
+            <div className="account-chip menu-account">
+              {account.avatar ? (
+                <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="account-fallback">{account.name.slice(0, 1).toUpperCase()}</span>
+              )}
+              <span className="setting-text">
+                <strong>{account.name}</strong>
+                <em>{account.email}</em>
+              </span>
+            </div>
+            <button className="menu-action" role="menuitem" onClick={switchAccount}>
+              <UserPlus size={20} />
+              <span>Switch Google account</span>
+            </button>
+            <button className="menu-action" role="menuitem" onClick={logOut}>
+              <LogOut size={20} />
+              <span>Sign out</span>
+            </button>
+          </>
+        ) : (
+          <button className="menu-action" role="menuitem" onClick={addAccount}>
+            <LogIn size={20} />
+            <span>Continue with Google</span>
+            <em>{authConfigured ? "Ready" : "Not configured"}</em>
+          </button>
+        )}
       </div>
 
     </div>

@@ -1,22 +1,60 @@
-name: Android CI
-on: [push, pull_request]
+# FIXED workflow — replaces .github/workflows/android.yml
+# The old file failed because it looked for a folder called "android-native"
+# which does not exist. The Capacitor Android project lives in "android/".
+# It also skipped npm install / build / cap sync, ran unit tests that don't
+# exist, and tried an unsigned release build with no artifact upload.
+#
+# To use: open .github/workflows/android.yml in your repo, replace ALL of
+# its contents with this file, and commit. The next push will build the APK.
+
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-      - name: Setup Gradle
-        uses: gradle/gradle-build-action@v3
-      - name: Run unit tests
-        working-directory: android-native
-        run: ./gradlew test
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
       - name: Build debug APK
-        working-directory: android-native
-        run: ./gradlew assembleDebug
-      - name: Build release APK
-        working-directory: android-native
-        run: ./gradlew assembleRelease
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaosbit-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

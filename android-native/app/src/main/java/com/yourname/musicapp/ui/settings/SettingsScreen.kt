@@ -28,8 +28,9 @@ fun SettingsScreen() {
         Button(onClick = { store.saveCookies(cookies.value) }, modifier = Modifier.padding(top = 8.dp)) { Text("Save cookies") }
         Button(onClick = { store.clear(); cookies.value = "" }, modifier = Modifier.padding(top = 4.dp)) { Text("Clear cookies") }
 
+        val ctx = androidx.compose.ui.platform.LocalContext.current
         Text("Cache", modifier = Modifier.padding(top = 12.dp))
-        Text("Size: ${MediaCache.sizeBytes(androidx.compose.ui.platform.LocalContext.current)} bytes")
+        Text("Size: ${MediaCache.sizeBytes(ctx)} bytes")
         Button(onClick = { MediaCache.clear(androidx.compose.ui.platform.LocalContext.current) }) { Text("Clear cache") }
 
         Text("Diagnostics", modifier = Modifier.padding(top = 12.dp))

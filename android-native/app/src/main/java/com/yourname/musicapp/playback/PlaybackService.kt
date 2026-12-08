@@ -36,8 +36,6 @@ class PlaybackService : MediaLibraryService() {
         createNotificationChannel()
         setMediaNotificationProvider(
             androidx.media3.session.DefaultMediaNotificationProvider.Builder(this)
-                .setChannelId(CHANNEL_ID)
-                .setChannelName("Media playback")
                 .build()
         )
     }
@@ -78,7 +76,7 @@ class PlaybackService : MediaLibraryService() {
             page: Int,
             pageSize: Int,
             params: MediaLibraryService.LibraryParams?,
-        ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.LibraryResult<androidx.media3.common.MediaItem>> {
+        ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.LibraryResult<com.google.common.collect.ImmutableList<androidx.media3.common.MediaItem>>> {
             // Return empty list for now (home/recents placeholder)
             return com.google.common.util.concurrent.Futures.immediateFuture(
                 androidx.media3.session.LibraryResult.ofItemList(emptyList(), params)

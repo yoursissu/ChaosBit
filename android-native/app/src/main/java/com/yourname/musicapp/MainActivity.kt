@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.BottomAppBar
@@ -58,7 +58,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import org.koin.androidx.compose.koinViewModel
 import com.yourname.musicapp.ui.viewmodel.HomeViewModel
 
@@ -121,7 +121,7 @@ fun BottomNavBar(navController: NavHostController) {
         Triple(Routes.Home.route, "Home", Icons.Filled.Home),
         Triple(Routes.Search.route, "Search", Icons.Filled.Search),
         Triple(Routes.Explore.route, "Explore", Icons.Filled.Star),
-        Triple(Routes.Library.route, "Library", Icons.Filled.LibraryMusic),
+        Triple(Routes.Library.route, "Library", Icons.Filled.MusicNote),
     )
     val backStack by navController.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
@@ -154,6 +154,7 @@ fun MiniPlayerBar() {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(viewModel: HomeViewModel = koinViewModel()) {
     val shelves by viewModel.shelves.collectAsState()
@@ -163,7 +164,7 @@ fun HomeScreen(viewModel: HomeViewModel = koinViewModel()) {
     PullToRefreshBox(isRefreshing = loading, onRefresh = { viewModel.load() }, state = refreshState) {
         LazyColumn(Modifier.fillMaxSize().padding(8.dp)) {
             if (loading && shelves.isEmpty()) {
-                items(4) { item { SkeletonShelf() } }
+                items(4) { SkeletonShelf() }
             }
             if (!loading && shelves.isEmpty() && error != null) {
                 item {

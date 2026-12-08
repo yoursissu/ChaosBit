@@ -39,7 +39,7 @@ class PlaylistRepositoryImpl(private val client: InnerTubeClient) : PlaylistRepo
             val first = tabs?.firstOrNull() as? JsonObject
             val tab = first?.get("tabRenderer") as? JsonObject
             val content = tab?.get("content") as? JsonObject
-            val sectionList = content["sectionListRenderer"] as? JsonObject
+            val sectionList = content?.get("sectionListRenderer") as? JsonObject
             val sections = ParserUtils.asArray(sectionList?.get("contents")) ?: JsonArray(emptyList())
             for (s in sections) {
                 val o = s as? JsonObject ?: continue

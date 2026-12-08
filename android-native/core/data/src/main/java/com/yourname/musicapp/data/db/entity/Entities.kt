@@ -36,13 +36,6 @@ data class SearchHistoryEntity(
     val timeMs: Long = 0L,
 )
 
-@Entity(tableName = "queue")
-data class QueueEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val position: Int,
-    val videoId: String,
-    val queueId: String,
-)
 
 @Entity(tableName = "stream_formats")
 data class StreamFormatEntity(

@@ -3,6 +3,7 @@ package com.yourname.musicapp.data.parser
 import com.yourname.musicapp.domain.model.Song
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 
 object NextParser {
     fun parseUpNext(response: JsonObject): Pair<List<Song>, Pair<String?, String?>> {

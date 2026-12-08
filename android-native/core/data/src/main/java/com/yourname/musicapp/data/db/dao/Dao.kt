@@ -68,17 +68,6 @@ interface SearchHistoryDao {
     suspend fun recent(limit: Int): List<SearchHistoryEntity>
 }
 
-@Dao
-interface QueueDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(item: QueueEntity)
-
-    @Query("SELECT * FROM queue ORDER BY position ASC")
-    suspend fun all(): List<QueueEntity>
-
-    @Query("DELETE FROM queue")
-    suspend fun clear()
-}
 
 @Dao
 interface StreamFormatDao {

@@ -29,6 +29,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:domain"))
     implementation(project(":core:network"))
+    implementation(libs.ktor.client.core)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

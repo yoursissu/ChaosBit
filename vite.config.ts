@@ -11,9 +11,9 @@ const previewHosts = (process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS ?? "")
 // Supabase client settings. Only the public URL and publishable key are used
 // here; the secret key must never reach the browser bundle. Values can come
 // from the VITE_-prefixed names or the plain Supabase names.
-const supabaseUrl = process.env.VITE_SUPABASE_URL ?? process.env.SUPABASE_URL ?? "";
+const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
 const supabaseAnonKey =
-  process.env.VITE_SUPABASE_ANON_KEY ?? process.env.SUPABASE_PUBLISHABLE_KEY ?? "";
+  process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "";
 
 /* -------------------------------------------------------------------------
    /api/geo — server-side country detection for ChaosBit.

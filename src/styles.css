@@ -6370,6 +6370,9 @@ body {
   -webkit-backdrop-filter: blur(42px) saturate(180%);
   box-shadow: 0 44px 96px -44px #000000, inset 0 1px 0 rgba(255, 255, 255, 0.08);
   animation: menu-in 0.2s var(--ease);
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .account-menu::before {
   content: "";

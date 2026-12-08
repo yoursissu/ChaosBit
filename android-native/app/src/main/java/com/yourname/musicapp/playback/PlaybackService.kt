@@ -12,7 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaLibrarySession
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession.ControllerInfo
 import com.yourname.musicapp.MainActivity
 import com.yourname.musicapp.R
@@ -58,8 +58,8 @@ class PlaybackService : MediaLibraryService() {
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: ControllerInfo,
-            params: MediaLibrarySession.LibraryParams?,
-        ): com.google.common.util.concurrent.ListenableFuture<MediaLibrarySession.LibraryResult<MediaItem>> {
+            params: MediaLibraryService.LibraryParams?,
+        ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.LibraryResult<MediaItem>> {
             val root = MediaItem.Builder()
                 .setMediaId("root")
                 .setMediaMetadata(
@@ -67,7 +67,7 @@ class PlaybackService : MediaLibraryService() {
                 )
                 .build()
             return com.google.common.util.concurrent.Futures.immediateFuture(
-                MediaLibrarySession.LibraryResult.ofItem(root, params)
+                androidx.media3.session.LibraryResult.ofItem(root, params)
             )
         }
 
@@ -77,11 +77,11 @@ class PlaybackService : MediaLibraryService() {
             parentId: String,
             page: Int,
             pageSize: Int,
-            params: MediaLibrarySession.LibraryParams?,
-        ): com.google.common.util.concurrent.ListenableFuture<MediaLibrarySession.LibraryResult<androidx.media3.common.MediaItem>> {
+            params: MediaLibraryService.LibraryParams?,
+        ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.LibraryResult<androidx.media3.common.MediaItem>> {
             // Return empty list for now (home/recents placeholder)
             return com.google.common.util.concurrent.Futures.immediateFuture(
-                MediaLibrarySession.LibraryResult.ofItemList(emptyList(), params)
+                androidx.media3.session.LibraryResult.ofItemList(emptyList(), params)
             )
         }
     }

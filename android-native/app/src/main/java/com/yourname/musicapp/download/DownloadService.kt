@@ -8,7 +8,7 @@ import com.yourname.musicapp.R
 
 class DownloadService : DownloadService(
     0,
-    DownloadService.DEFAULT_FOREGROUND_NOTIFICATION_ID,
+    1,
     "downloads",
     R.string.app_name,
     0,

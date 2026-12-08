@@ -25,7 +25,7 @@ class ReadAheadManager(
             try {
                 val url = streamResolver.resolveStream(videoId) ?: return@launch
                 val cache = MediaCache.get(context)
-                val upstream = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okhttp3.OkHttpClient()).createDataSource()
+                val upstream = androidx.media3.datasource.DefaultHttpDataSource.Factory().createDataSource()
                 val cacheDs = CacheDataSource(cache, upstream)
                 val spec = DataSpec.Builder()
                     .setUri(android.net.Uri.parse(url))

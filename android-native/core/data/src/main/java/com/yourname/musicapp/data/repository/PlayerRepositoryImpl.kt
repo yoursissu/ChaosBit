@@ -39,5 +39,3 @@ class PlayerRepositoryImpl(private val client: InnerTubeClient) : PlayerReposito
         return (1..16).map { chars[Random.nextInt(chars.length)] }.joinToString("")
     }
 }
-EOF
-echo done

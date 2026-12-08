@@ -18,4 +18,3 @@ class ArtistViewModel(private val repo: ArtistRepository) : ViewModel() {
         if (v is Resource.Success) _detail.value = (v as Resource.Success).data
     }
 }
-EOF

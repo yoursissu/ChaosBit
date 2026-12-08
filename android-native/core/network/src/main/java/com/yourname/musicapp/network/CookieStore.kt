@@ -46,5 +46,3 @@ class CookieStore(context: Context) {
         }
     }
 }
-EOF
-echo done

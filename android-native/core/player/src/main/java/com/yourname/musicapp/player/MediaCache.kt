@@ -32,5 +32,3 @@ object MediaCache {
         return cache.cacheSpace
     }
 }
-EOF
-echo done

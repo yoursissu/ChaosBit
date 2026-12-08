@@ -3,7 +3,7 @@ package com.yourname.musicapp.network
 import com.yourname.musicapp.network.innertube.InnerTubeClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.contentencoding.ContentEncoding
+import io.ktor.client.plugins.compression.ContentEncoding
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.http.ContentType
@@ -43,5 +43,3 @@ val networkModule = module {
         )
     }
 }
-EOF
-echo done

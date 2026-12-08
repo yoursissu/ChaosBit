@@ -74,5 +74,3 @@ object NextParser {
         return panel
     }
 }
-EOF
-echo done

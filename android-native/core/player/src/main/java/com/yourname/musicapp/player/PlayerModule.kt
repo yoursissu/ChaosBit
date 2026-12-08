@@ -12,5 +12,3 @@ val playerModule = module {
     }
 
 }
-EOF
-echo done

@@ -21,4 +21,3 @@ val viewModelModule = module {
     viewModel { AlbumViewModel(get<AlbumRepository>()) }
     viewModel { PlaylistViewModel(get<PlaylistRepository>()) }
 }
-EOF

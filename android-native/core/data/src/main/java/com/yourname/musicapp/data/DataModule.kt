@@ -51,5 +51,3 @@ val dataModule = module {
     single<StreamRepository> { StreamRepositoryImpl(get(), get(), get(), get()) }
     single<StreamResolver> { get<StreamRepository>() }
 }
-EOF
-echo done

@@ -85,5 +85,3 @@ class StreamRepositoryImpl(
         }
     }
 }
-EOF
-echo done

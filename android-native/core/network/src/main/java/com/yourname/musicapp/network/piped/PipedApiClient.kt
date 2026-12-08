@@ -21,5 +21,3 @@ class PipedApiClient(private val client: HttpClient) {
         }
     }
 }
-EOF
-echo done

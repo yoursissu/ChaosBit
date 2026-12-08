@@ -59,5 +59,3 @@ object PlayerParser {
         }
     }
 }
-EOF
-echo done

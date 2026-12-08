@@ -112,5 +112,3 @@ class InnerTubeClient(
         throw MusicException("Network error after 3 attempts: ${lastError?.message}", lastError)
     }
 }
-EOF
-echo done

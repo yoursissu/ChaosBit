@@ -137,5 +137,3 @@ class ExoPlayerAdapter(
         private const val TTL_MS = 6 * 60 * 60 * 1000L
     }
 }
-EOF
-echo done

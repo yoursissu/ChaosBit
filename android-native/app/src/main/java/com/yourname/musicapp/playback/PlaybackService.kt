@@ -94,5 +94,3 @@ class PlaybackService : MediaLibraryService() {
 object ServiceLocator {
     lateinit var playerAdapter: PlayerAdapter
 }
-EOF
-echo done

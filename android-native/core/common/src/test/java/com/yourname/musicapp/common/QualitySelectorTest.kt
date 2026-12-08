@@ -44,5 +44,3 @@ class QualitySelectorTest {
         assertEquals(250, QualityConfig.selectAudio(only250, AudioQuality.HIGH_AAC)?.itag)
     }
 }
-EOF
-echo done

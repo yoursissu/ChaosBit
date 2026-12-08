@@ -92,7 +92,7 @@ function saveSession(session: Session): void {
 
 export function clearSession(): void {
   localStorage.removeItem(SESSION_KEY);
-  sessionStorage.removeItem(VERIFIER_KEY);
+  localStorage.removeItem(VERIFIER_KEY);
 }
 
 function stripAuthParams(): void {
@@ -137,7 +137,7 @@ export async function signInWithGoogle(): Promise<void> {
   const provider = await googleProviderReady();
   if (!provider.ready) throw new Error(`Google sign-in: ${provider.message ?? "provider not enabled"}`);
   const verifier = randomString();
-  sessionStorage.setItem(VERIFIER_KEY, verifier);
+  localStorage.setItem(VERIFIER_KEY, verifier);
   const url = new URL(`${supabaseUrl}/auth/v1/authorize`);
   url.searchParams.set("provider", "google");
   url.searchParams.set("redirect_to", redirectUrl());
@@ -159,7 +159,7 @@ export async function completeSignIn(): Promise<Session | { error: string } | nu
   }
   const code = params.get("code");
   if (!code) return null;
-  const verifier = sessionStorage.getItem(VERIFIER_KEY);
+  const verifier = localStorage.getItem(VERIFIER_KEY);
   if (!verifier) {
     stripAuthParams();
     return { error: "Sign-in link expired — start again" };
@@ -176,7 +176,7 @@ export async function completeSignIn(): Promise<Session | { error: string } | nu
   }
   const session = toSession(body);
   if (!session) return { error: "Sign-in returned no usable session" };
-  sessionStorage.removeItem(VERIFIER_KEY);
+  localStorage.removeItem(VERIFIER_KEY);
   saveSession(session);
   return session;
 }

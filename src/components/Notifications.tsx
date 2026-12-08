@@ -5,12 +5,12 @@ import { useApp } from "../state/store";
 
 export function Notifications() {
   const [open, setOpen] = useState(false);
-  const { releases, versions, markReleaseSeen, markAllRead, unheard } = useNotifications();
+  const { releases, versions, markReleaseSeen, markVersionSeen, markAllRead, unread, loading } = useNotifications();
   const [tab, setTab] = useState<"new" | "catalogue">("new");
-  const [loading] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const { navigate } = useApp();
+  const { navigate, playTracks } = useApp();
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -36,15 +36,15 @@ export function Notifications() {
   return (
     <div className="notif-wrap" ref={ref}>
       <button
-        className={`notif-bell ${unheard > 0 ? "has-unread" : ""}`}
+        className={`notif-bell ${unread > 0 ? "has-unread" : ""}`}
         onClick={() => setOpen((o) => !o)}
         aria-label="Notifications"
         aria-expanded={open}
         aria-haspopup="dialog"
       >
         <Bell size={17} />
-        {unheard > 0 && (
-          <span className="notif-badge">{unheard > 99 ? "99+" : unheard}</span>
+        {unread > 0 && (
+          <span className="notif-badge">{unread > 99 ? "99+" : unread}</span>
         )}
       </button>
 
@@ -67,7 +67,7 @@ export function Notifications() {
 
           <div className="notif-header">
             <span className="notif-title">Notifications</span>
-            <span className="notif-pill" aria-label={`${unheard} unread`}>{unheard}</span>
+            <span className="notif-pill" aria-label={`${unread} unread`}>{unread}</span>
             <button className="notif-markall" onClick={markAll}>Mark all read</button>
           </div>
 
@@ -79,7 +79,7 @@ export function Notifications() {
               onClick={() => setTab("new")}
             >
               What's New
-              <span className="tab-pill pink">{unheard}</span>
+              <span className="tab-pill pink">{unread}</span>
             </button>
             <button
               role="tab"
@@ -111,14 +111,14 @@ export function Notifications() {
                 ) : releases.length === 0 ? (
                   <div className="notif-empty">
                     <span className="notif-empty-icon" aria-hidden="true">♪</span>
-                    <p>No new releases yet — check back soon</p>
+                    <p>No new releases yet</p>
                   </div>
                 ) : (
                   releases.map((r) => (
                     <div
                       key={r.id}
                       className={`release-row ${r.isNew ? "is-new" : "is-read"}`}
-                      onClick={() => markReleaseSeen(r.id)}
+                      onClick={() => { markReleaseSeen(r.id); if (r.track) playTracks([r.track], 0, r.title); setOpen(false); }}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); markReleaseSeen(r.id); } }}
@@ -135,7 +135,7 @@ export function Notifications() {
                       <button
                         className="release-play"
                         aria-label={`Play ${r.title}`}
-                        onClick={(e) => { e.stopPropagation(); markReleaseSeen(r.id); }}
+                        onClick={(e) => { e.stopPropagation(); markReleaseSeen(r.id); if (r.track) playTracks([r.track], 0, r.title); setOpen(false); }}
                       >
                         ▶
                       </button>
@@ -146,24 +146,29 @@ export function Notifications() {
             ) : (
               <div className="tab-content">
                 <div className="timeline">
-                  {versions.map((v) => (
+                  {versions.map((v) => {
+                    const isOpen = expanded.has(v.version);
+                    return (
                     <div key={v.version} className={`timeline-entry ${v.isLatest ? "latest" : ""} ${v.isUpcoming ? "upcoming" : ""}`}>
                       <div className="icon-tile violet" aria-hidden="true">
                         <Clock size={18} />
                       </div>
-                      <div className="timeline-card">
+                      <div className="timeline-card" onClick={() => { setExpanded((prev) => { const n = new Set(prev); if (n.has(v.version)) n.delete(v.version); else n.add(v.version); return n; }); markVersionSeen(v.version); }} role="button" tabIndex={0}>
                         <div className="timeline-row">
                           <div className="timeline-badge">{v.version}</div>
                           {v.isLatest && <span className="latest-pill">LATEST</span>}
                         </div>
                         <div className="timeline-date">{v.date}</div>
                         <div className="timeline-title">{v.title}</div>
-                        <ul className="timeline-changes">
-                          {v.changes.map((c) => <li key={c}>{c}</li>)}
-                        </ul>
+                        {isOpen && (
+                          <ul className="timeline-changes">
+                            {v.changes.map((c) => <li key={c}>{c}</li>)}
+                          </ul>
+                        )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

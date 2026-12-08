@@ -49,6 +49,7 @@ function mapSong(r: ItunesSong): Track | null {
     src: r.previewUrl,
     genre: r.primaryGenreName,
     year: r.releaseDate ? r.releaseDate.slice(0, 4) : undefined,
+    releaseDate: r.releaseDate,
     explicit: r.trackExplicitness === "explicit",
     artistId: r.artistId ? `ar_${r.artistId}` : undefined,
     albumId: r.collectionId ? `al_${r.collectionId}` : undefined,

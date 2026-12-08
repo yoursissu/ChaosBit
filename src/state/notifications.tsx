@@ -1,4 +1,7 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import { loadGenreRow, GENRE_ROWS } from "../lib/api";
+import type { Track } from "../types";
+import { VERSIONS as VERSION_DATA } from "../data/versions";
 
 export interface Release {
   id: string;
@@ -7,6 +10,8 @@ export interface Release {
   artworkUrl: string;
   releasedAt: string;
   isNew: boolean;
+  trackId?: string;
+  track?: any;
 }
 
 export interface Version {
@@ -16,50 +21,188 @@ export interface Version {
   changes: string[];
   isLatest: boolean;
   isUpcoming: boolean;
+  isRead: boolean;
 }
 
-const INITIAL_RELEASES: Release[] = [
-  { id: "r1", title: "Neon Skies", artist: "Astra", artworkUrl: "https://picsum.photos/seed/r1/80/80", releasedAt: "2h ago", isNew: true },
-  { id: "r2", title: "Voltage", artist: "Kiro", artworkUrl: "https://picsum.photos/seed/r2/80/80", releasedAt: "5h ago", isNew: true },
-  { id: "r3", title: "Pulse", artist: "Nova", artworkUrl: "https://picsum.photos/seed/r3/80/80", releasedAt: "Yesterday", isNew: true },
-  { id: "r4", title: "Echo", artist: "Lumen", artworkUrl: "https://picsum.photos/seed/r4/80/80", releasedAt: "2d ago", isNew: false },
-  { id: "r5", title: "Drift", artist: "Sol", artworkUrl: "https://picsum.photos/seed/r5/80/80", releasedAt: "3d ago", isNew: false },
-];
+const RELEASES_KEY = "chaosbit:notifications:releases:v1";
+const VERSIONS_READ_KEY = "chaosbit:notifications:versions:read:v1";
 
-const INITIAL_VERSIONS: Version[] = [
-  { version: "v2.1", date: "Dec 2026", title: "Notification Panel", changes: ["Simple dropdown panel", "Two-tab layout", "Flat minimal design"], isLatest: true, isUpcoming: false },
-  { version: "v2.0", date: "Nov 2026", title: "Dynamic Theming", changes: ["Palette theming", "Glass UI"], isLatest: false, isUpcoming: false },
-  { version: "v1.5", date: "Oct 2026", title: "Scrobbling", changes: ["Last.fm", "ListenBrainz"], isLatest: false, isUpcoming: false },
-  { version: "v1.2", date: "Sep 2026", title: "Sources", changes: ["Pluggable sources", "JioSaavn"], isLatest: false, isUpcoming: false },
-  { version: "v1.0", date: "Aug 2026", title: "Initial Release", changes: ["Player", "Queue"], isLatest: false, isUpcoming: false },
-  { version: "v2.2", date: "Soon", title: "Coming Soon", changes: ["Automix", "Chromecast"], isLatest: false, isUpcoming: true },
-];
+function loadReleases(): Release[] {
+  try {
+    const raw = localStorage.getItem(RELEASES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveReleases(list: Release[]) {
+  try {
+    localStorage.setItem(RELEASES_KEY, JSON.stringify(list));
+  } catch {
+    /* quota */
+  }
+}
+
+function loadVersionsRead(): Set<string> {
+  try {
+    const raw = localStorage.getItem(VERSIONS_READ_KEY);
+    if (!raw) {
+      // first run: treat all current versions as already seen
+      return new Set(VERSION_DATA.map((v) => v.version));
+    }
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed) : new Set(VERSION_DATA.map((v) => v.version));
+  } catch {
+    return new Set(VERSION_DATA.map((v) => v.version));
+  }
+}
+
+function saveVersionsRead(set: Set<string>) {
+  try {
+    localStorage.setItem(VERSIONS_READ_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    /* quota */
+  }
+}
+
+function isRecent(dateStr?: string): boolean {
+  if (!dateStr) return true;
+  const t = Date.parse(dateStr);
+  if (isNaN(t)) return true;
+  return Date.now() - t <= 7 * 24 * 60 * 60 * 1000;
+}
+
+function trackToRelease(t: Track): Release {
+  return {
+    id: `rel:${t.id}`,
+    title: t.title,
+    artist: t.artist,
+    artworkUrl: t.artwork,
+    releasedAt: t.releaseDate ? new Date(t.releaseDate).toLocaleDateString() : (t.year ?? "New"),
+    isNew: isRecent(t.releaseDate),
+    trackId: t.id,
+    track: t,
+  };
+}
 
 interface NotificationContextValue {
   releases: Release[];
   versions: Version[];
+  loading: boolean;
   markReleaseSeen: (id: string) => void;
+  markVersionSeen: (version: string) => void;
   markAllRead: () => void;
-  unheard: number;
+  unread: number;
+  refresh: () => Promise<void>;
 }
 
 const NotificationContext = createContext<NotificationContextValue | null>(null);
 
 export function NotificationsProvider({ children }: { children: React.ReactNode }) {
-  const [releases, setReleases] = useState<Release[]>(INITIAL_RELEASES);
+  const [releases, setReleases] = useState<Release[]>(() => loadReleases());
+  const [versionsRead, setVersionsRead] = useState<Set<string>>(() => loadVersionsRead());
+  const [loading, setLoading] = useState(false);
+  const fetchedRef = useRef(false);
 
-  const markReleaseSeen = (id: string) => {
-    setReleases((prev) => prev.map((r) => (r.id === id ? { ...r, isNew: false } : r)));
-  };
+  const versions: Version[] = VERSION_DATA.map((v) => ({
+    version: v.version,
+    date: v.date,
+    title: v.title,
+    changes: v.changes,
+    isLatest: v.status === "latest",
+    isUpcoming: v.status === "coming-soon",
+    isRead: versionsRead.has(v.version),
+  }));
 
-  const markAllRead = () => {
-    setReleases((prev) => prev.map((r) => ({ ...r, isNew: false })));
-  };
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const rows = GENRE_ROWS.slice(0, 2);
+      const arrays = await Promise.all(rows.map((r) => loadGenreRow(r, 8).catch(() => [] as Track[])));
+      const seenIds = new Set<string>();
+      const candidates: Track[] = [];
+      for (const arr of arrays) {
+        for (const t of arr) {
+          if (seenIds.has(t.id)) continue;
+          seenIds.add(t.id);
+          candidates.push(t);
+        }
+      }
+      setReleases((prev) => {
+        const existingIds = new Set(prev.map((r) => r.id));
+        const merged = [...prev];
+        // prepend new ones
+        const newOnes: Release[] = [];
+        for (const t of candidates) {
+          const rel = trackToRelease(t);
+          if (existingIds.has(rel.id)) continue;
+          newOnes.push(rel);
+        }
+        // newest first
+        const next = [...newOnes.reverse(), ...merged];
+        // dedupe by id
+        const deduped: Release[] = [];
+        const seen = new Set<string>();
+        for (const r of next) {
+          if (seen.has(r.id)) continue;
+          seen.add(r.id);
+          deduped.push(r);
+        }
+        saveReleases(deduped);
+        return deduped;
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const unheard = releases.filter((r) => r.isNew).length;
+  useEffect(() => {
+    if (fetchedRef.current) return;
+    fetchedRef.current = true;
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 30 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [refresh]);
+
+  const markReleaseSeen = useCallback((id: string) => {
+    setReleases((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, isNew: false } : r));
+      saveReleases(next);
+      return next;
+    });
+  }, []);
+
+  const markVersionSeen = useCallback((version: string) => {
+    setVersionsRead((prev) => {
+      const next = new Set(prev);
+      next.add(version);
+      saveVersionsRead(next);
+      return next;
+    });
+  }, []);
+
+  const markAllRead = useCallback(() => {
+    setReleases((prev) => {
+      const next = prev.map((r) => ({ ...r, isNew: false }));
+      saveReleases(next);
+      return next;
+    });
+    setVersionsRead(() => {
+      const next = new Set(VERSION_DATA.map((v) => v.version));
+      saveVersionsRead(next);
+      return next;
+    });
+  }, []);
+
+  const unread = releases.filter((r) => r.isNew).length + versions.filter((v) => !v.isRead).length;
 
   return (
-    <NotificationContext.Provider value={{ releases, versions: INITIAL_VERSIONS, markReleaseSeen, markAllRead, unheard }}>
+    <NotificationContext.Provider
+      value={{ releases, versions, loading, markReleaseSeen, markVersionSeen, markAllRead, unread, refresh }}
+    >
       {children}
     </NotificationContext.Provider>
   );

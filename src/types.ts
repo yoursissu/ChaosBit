@@ -23,6 +23,7 @@ export interface Track {
   youtubeId?: string;
   genre?: string;
   year?: string;
+  releaseDate?: string;
   explicit?: boolean;
   artistId?: string;
   albumId?: string;

@@ -22,7 +22,7 @@ interface Item {
 
 export function NotificationsView() {
   const { navigate, goBack, navDepth } = useApp();
-  const { releases, versions, markReleaseSeen, markAllRead, unheard } = useNotifications();
+  const { releases, versions, markReleaseSeen, markVersionSeen, markAllRead, unread } = useNotifications();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(20);
@@ -52,7 +52,7 @@ export function NotificationsView() {
         time: v.date,
         category: "Update",
         accent: "violet",
-        isNew: false,
+        isNew: !v.isRead,
         version: v.version,
         changes: v.changes,
         isLatest: v.isLatest,
@@ -68,7 +68,7 @@ export function NotificationsView() {
     if (filter === "catalogue") list = list.filter((i) => i.kind === "version");
     if (query.trim()) {
       const q = query.toLowerCase();
-      list = list.filter((i) => i.title.toLowerCase().includes(q));
+      list = list.filter((i) => i.title.toLowerCase().includes(q) || i.preview.toLowerCase().includes(q));
     }
     return list;
   }, [items, filter, query]);
@@ -92,9 +92,8 @@ export function NotificationsView() {
   const shown = filtered.slice(0, visible);
 
   const handleClick = (item: Item) => {
-    if (item.kind === "release") {
-      markReleaseSeen(item.id);
-    }
+    if (item.kind === "release") markReleaseSeen(item.id);
+    else markVersionSeen(item.id);
   };
 
   return (
@@ -106,7 +105,7 @@ export function NotificationsView() {
         <div className="notif-page-header">
           <div>
             <h1>All Notifications</h1>
-            <p className="notif-page-sub">{unheard} unread</p>
+            <p className="notif-page-sub">{unread} unread</p>
           </div>
           <button className="notif-page-markall" onClick={markAllRead}>Mark all read</button>
         </div>

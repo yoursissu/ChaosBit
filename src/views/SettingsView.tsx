@@ -22,6 +22,7 @@ import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
+import { redirectUrl } from "../lib/auth";
 import {
   listSources,
   saveSource,
@@ -487,6 +488,24 @@ export function SettingsView() {
               Requires the Google provider in Supabase (Authentication → Providers → Google) backed by a Google Cloud
               OAuth client. Until that exists, this button reports the provider error rather than pretending to sign in.
             </p>
+            <div className="setting-row">
+              <span className="setting-text">
+                <strong>Redirect URL</strong>
+                <em>Add this URL to the allow-list in Supabase and Google Cloud.</em>
+              </span>
+              <code className="sync-code">{redirectUrl()}</code>
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(redirectUrl()).then(
+                    () => toast("Redirect URL copied"),
+                    () => toast("Could not copy")
+                  );
+                }}
+              >
+                <Copy size={14} /> Copy
+              </button>
+            </div>
           </>
         )}
       </section>

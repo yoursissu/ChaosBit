@@ -30,6 +30,7 @@ import androidx.media3.session.MediaController
 import androidx.palette.graphics.Palette
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import coil3.asDrawable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,7 +57,8 @@ fun NowPlayingScreen(controller: MediaController?) {
                     CoroutineScope(Dispatchers.IO).launch {
                         val req = ImageRequest.Builder(context).data(url).build()
                         val result = context.imageLoader.execute(req)
-                        val bmp = ((result as? coil3.request.SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                        val drawable = (result as? coil3.request.SuccessResult)?.image?.asDrawable(context.resources)
+                        val bmp = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                         if (bmp != null) {
                             val palette = Palette.from(bmp).generate()
                             val color = palette.getDominantColor(0xFF121212.toInt())

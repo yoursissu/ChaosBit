@@ -49,7 +49,7 @@ class ExoPlayerAdapter(
         dataSpec.buildUpon().setUri(android.net.Uri.parse(resolvedUrl)).setKey(videoId).build()
     }
 
-    private val resolvingFactory = ResolvingDataSource.Factory(resolver, upstreamFactory)
+    private val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory, resolver)
 
     private val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setLoadControl(loadControl)

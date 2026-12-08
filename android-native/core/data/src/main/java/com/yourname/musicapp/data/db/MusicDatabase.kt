@@ -38,7 +38,7 @@ import com.yourname.musicapp.data.db.entity.StreamFormatEntity
         TranslationEntity::class,
     ],
     version = 1,
-    exportSchema = true,
+    exportSchema = false,
     autoMigrations = [],
 )
 abstract class MusicDatabase : RoomDatabase() {

@@ -40,8 +40,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # NOTE: No "Set up Android SDK" step here on purpose.
+      # GitHub's ubuntu runners already ship the Android SDK
+      # (ANDROID_SDK_ROOT=/usr/local/lib/android/sdk), and the
+      # android-actions/setup-android action was failing the build.
+      # Gradle finds the pre-installed SDK automatically.
 
       - name: Sync Capacitor
         run: npx cap sync android

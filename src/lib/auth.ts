@@ -1,4 +1,6 @@
 import { cloudConfigured, supabaseKey, supabaseUrl } from "./cloud";
+import { Capacitor } from "@capacitor/core";
+import { Browser } from "@capacitor/browser";
 
 /**
  * Google sign-in through Supabase Auth (OAuth 2.0 + PKCE, no client library).
@@ -107,6 +109,10 @@ function stripAuthParams(): void {
 
 /** Where Supabase should send the browser back. Must be allow-listed in the project. */
 export function redirectUrl(): string {
+  if (Capacitor.isNativePlatform()) {
+    // Deep-link callback handled by the native app (see AndroidManifest intent filter).
+    return "chaosbit://auth/callback";
+  }
   return `${window.location.origin}${window.location.pathname}`;
 }
 
@@ -143,25 +149,37 @@ export async function signInWithGoogle(): Promise<void> {
   url.searchParams.set("redirect_to", redirectUrl());
   url.searchParams.set("code_challenge", await challengeFor(verifier));
   url.searchParams.set("code_challenge_method", "s256");
-  window.location.assign(url.toString());
+  const authUrl = url.toString();
+  if (Capacitor.isNativePlatform()) {
+    await Browser.open({ url: authUrl });
+  } else {
+    window.location.assign(authUrl);
+  }
 }
 
 /**
  * Finishes a sign-in if the URL carries an OAuth result.
  * Returns null when there is nothing to do.
  */
-export async function completeSignIn(): Promise<Session | { error: string } | null> {
-  const params = new URLSearchParams(window.location.search);
+export async function completeSignIn(url?: string): Promise<Session | { error: string } | null> {
+  const source = url ?? window.location.href;
+  let parsed: URL;
+  try {
+    parsed = new URL(source);
+  } catch {
+    return null;
+  }
+  const params = parsed.searchParams;
   const failure = params.get("error_description") ?? params.get("error_code") ?? params.get("error");
   if (failure) {
-    stripAuthParams();
+    if (!url) stripAuthParams();
     return { error: failure };
   }
   const code = params.get("code");
   if (!code) return null;
   const verifier = localStorage.getItem(VERIFIER_KEY);
   if (!verifier) {
-    stripAuthParams();
+    if (!url) stripAuthParams();
     return { error: "Sign-in link expired — start again" };
   }
   const res = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=pkce`, {
@@ -170,7 +188,7 @@ export async function completeSignIn(): Promise<Session | { error: string } | nu
     body: JSON.stringify({ auth_code: code, code_verifier: verifier }),
   });
   const body = (await res.json().catch(() => ({}))) as TokenResponse;
-  stripAuthParams();
+  if (!url) stripAuthParams();
   if (!res.ok) {
     return { error: body.error_description ?? body.msg ?? `Sign-in failed (${res.status})` };
   }
@@ -178,6 +196,9 @@ export async function completeSignIn(): Promise<Session | { error: string } | nu
   if (!session) return { error: "Sign-in returned no usable session" };
   localStorage.removeItem(VERIFIER_KEY);
   saveSession(session);
+  if (Capacitor.isNativePlatform()) {
+    void Browser.close().catch(() => undefined);
+  }
   return session;
 }
 

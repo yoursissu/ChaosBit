@@ -299,6 +299,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [toast]);
 
+  // Native (Capacitor) Google sign-in completes via a deep-link callback.
+  useEffect(() => {
+    let cancelled = false;
+    let removeListener: (() => void) | undefined;
+    void (async () => {
+      let Capacitor: any;
+      let App: any;
+      try {
+        Capacitor = (await import("@capacitor/core")).Capacitor;
+        if (!Capacitor.isNativePlatform()) return;
+        App = (await import("@capacitor/app")).App;
+      } catch {
+        return;
+      }
+      const finish = async (url: string) => {
+        if (cancelled) return;
+        const outcome = await completeSignIn(url).catch((err: unknown) => ({
+          error: err instanceof Error ? err.message : "Sign-in failed",
+        }));
+        if (cancelled || !outcome) return;
+        if ("error" in outcome) {
+          toast(outcome.error);
+          return;
+        }
+        setAccount(outcome.user);
+        setLastSync(null);
+        toast(`Signed in as ${outcome.user.email}`);
+      };
+      try {
+        const launch = await App.getLaunchUrl();
+        if (launch?.url) await finish(launch.url);
+      } catch {
+        // ignore
+      }
+      const handle = await App.addListener("appUrlOpen", (ev: { url: string }) => {
+        void finish(ev.url);
+      });
+      removeListener = () => handle.remove();
+    })();
+    return () => {
+      cancelled = true;
+      removeListener?.();
+    };
+  }, [toast]);
+
   const recordPlay = useCallback((track: Track | undefined) => {
     if (!track) return;
     setPlayCounts((p) => ({ ...p, [track.id]: (p[track.id] ?? 0) + 1 }));

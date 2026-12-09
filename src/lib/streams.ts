@@ -40,6 +40,7 @@ export interface TrackStream {
   videoId: string;
   duration: number;
   bitrate: number;
+  itag?: number;
   mimeType: string;
   instance: string;
   source: "piped" | "invidious";
@@ -61,6 +62,9 @@ export interface ResolveDiagnostic {
   startedAt: number;
   finishedAt: number;
   source: "piped" | "invidious" | "none";
+  quality?: Quality;
+  itag?: number;
+  bitrate?: number;
   videoId?: string;
   streamUrl?: string;
   attempts: ResolveAttempt[];
@@ -599,17 +603,42 @@ function supportsMime(mime: string): boolean {
   }
 }
 
-function pipedAudioScore(stream: PipedAudioStream): number {
-  const mime = (stream.mimeType ?? "").toLowerCase();
-  const codec = (stream.codec ?? "").toLowerCase();
-  let score = stream.bitrate ?? 0;
-  // Prefer AAC/m4a (itag 140): plays in every Android WebView.
-  if (stream.itag === 140) score += 3_000_000;
-  if (mime.includes("mp4") || mime.includes("m4a") || codec.includes("mp4a")) score += 1_000_000;
-  // Opus/WebM (itag 251) only when no 140 stream exists.
-  if (stream.itag === 251) score += 1_000_000;
-  if (mime.includes("opus") || codec.includes("opus")) score += 500_000;
-  return score;
+function isAacStream(s: { itag?: number; mimeType?: string; type?: string; codec?: string }): boolean {
+  const itag = Number(s?.itag ?? 0);
+  if (itag === 140 || itag === 141) return true;
+  const mime = String(s?.mimeType ?? s?.type ?? "").toLowerCase();
+  const codec = String(s?.codec ?? "").toLowerCase();
+  return mime.includes("mp4") || mime.includes("m4a") || codec.includes("mp4a");
+}
+
+function aacRank(s: { itag?: number; mimeType?: string; type?: string; codec?: string }): number {
+  return isAacStream(s) ? 0 : 1;
+}
+
+function pickPipedStream(pool: any[], tier?: Quality): any {
+  const q = tier ?? "high";
+  const items = pool.map((s) => ({ s, br: Number(s?.bitrate ?? 0) }));
+  if (q === "saver") {
+    items.sort((a, b) => a.br - b.br || aacRank(a.s) - aacRank(b.s));
+  } else if (q === "balanced") {
+    items.sort((a, b) => Math.abs(a.br - 128) - Math.abs(b.br - 128) || aacRank(a.s) - aacRank(b.s));
+  } else {
+    items.sort((a, b) => b.br - a.br || aacRank(a.s) - aacRank(b.s));
+  }
+  return items[0]?.s ?? pool[0];
+}
+
+function pickInvidiousStream(pool: any[], tier?: Quality): any {
+  const q = tier ?? "high";
+  const items = pool.map((s) => ({ s, br: Number(s?.bitrate ?? 0) }));
+  if (q === "saver") {
+    items.sort((a, b) => a.br - b.br || aacRank(a.s) - aacRank(b.s));
+  } else if (q === "balanced") {
+    items.sort((a, b) => Math.abs(a.br - 128) - Math.abs(b.br - 128) || aacRank(a.s) - aacRank(b.s));
+  } else {
+    items.sort((a, b) => b.br - a.br || aacRank(a.s) - aacRank(b.s));
+  }
+  return items[0]?.s ?? pool[0];
 }
 
 async function streamFromPiped(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic, quality?: Quality): Promise<TrackStream> {
@@ -651,17 +680,13 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
 
     const supported = audioOnly.filter((s) => supportsMime(s.mimeType ?? ""));
     const pool = supported.length ? supported : audioOnly;
-    pool.sort((a, b) => {
-      const scoreDiff = pipedAudioScore(b) - pipedAudioScore(a);
-      if (scoreDiff !== 0) return scoreDiff;
-      return quality === "saver" ? (a.bitrate ?? 0) - (b.bitrate ?? 0) : (b.bitrate ?? 0) - (a.bitrate ?? 0);
-    });
-    const best = pool[0];
+    const best = pickPipedStream(pool, quality);
     const stream: TrackStream = {
       url: best.url as string,
       videoId,
       duration: duration || track.duration,
       bitrate: best.bitrate ?? 0,
+      itag: Number(best.itag ?? 0) || undefined,
       mimeType: best.mimeType ?? "audio/webm",
       instance,
       source: "piped",
@@ -738,35 +763,13 @@ async function streamFromInvidious(instance: string, videoId: string, track: Tra
 
     const supported = candidates.filter((f: any) => supportsMime(String(f?.type ?? "")));
     const pool = supported.length ? supported : candidates;
-    const sorted = [...pool].sort((a: any, b: any) => {
-      const itagA = Number(a?.itag ?? 0);
-      const itagB = Number(b?.itag ?? 0);
-      let scoreA = Number(a?.bitrate ?? 0);
-      let scoreB = Number(b?.bitrate ?? 0);
-      // Prefer AAC/m4a (itag 140) first.
-      if (itagA === 140) scoreA += 3_000_000;
-      if (itagB === 140) scoreB += 3_000_000;
-      const typeA = String(a?.type ?? "").toLowerCase();
-      const typeB = String(b?.type ?? "").toLowerCase();
-      if (typeA.includes("mp4") || typeA.includes("m4a")) scoreA += 1_000_000;
-      if (typeB.includes("mp4") || typeB.includes("m4a")) scoreB += 1_000_000;
-      // Opus/WebM (itag 251) only as fallback.
-      if (itagA === 251) scoreA += 1_000_000;
-      if (itagB === 251) scoreB += 1_000_000;
-      if (typeA.includes("opus")) scoreA += 500_000;
-      if (typeB.includes("opus")) scoreB += 500_000;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      const bitA = Number(a?.bitrate ?? 0);
-      const bitB = Number(b?.bitrate ?? 0);
-      return quality === "saver" ? bitA - bitB : bitB - bitA;
-    });
-
-    const best = sorted[0];
+    const best = pickInvidiousStream(pool, quality);
     const stream: TrackStream = {
       url: String(best.url),
       videoId,
       duration: duration || track.duration,
       bitrate: Number(best.bitrate ?? 0),
+      itag: Number(best.itag ?? 0) || undefined,
       mimeType: String(best.type ?? "").split(";")[0].trim() || "audio/webm",
       instance,
       source: "invidious",
@@ -844,10 +847,14 @@ export async function resolveTrackStream(track: Track, force = false, quality?: 
   };
 
   try {
-    const cached = force ? null : streamCache.get(track.id);
+    const cacheKey = `${track.id}:${quality ?? ""}`;
+    const cached = force ? null : streamCache.get(cacheKey);
     if (cached && Date.now() - cached.at < STREAM_TTL_MS) {
       diag.finishedAt = Date.now();
       diag.source = cached.stream.source;
+      diag.quality = quality;
+      diag.itag = cached.stream.itag;
+      diag.bitrate = cached.stream.bitrate;
       diag.videoId = cached.stream.videoId;
       diag.streamUrl = cached.stream.url;
       saveDiagnostic(diag);
@@ -991,12 +998,15 @@ export async function resolveTrackStream(track: Track, force = false, quality?: 
       throw new Error("NO_STREAM");
     }
 
-    streamCache.set(track.id, { stream, at: Date.now() });
+    streamCache.set(cacheKey, { stream, at: Date.now() });
     saveVideoId(track, videoId);
     saveLastVideoId(videoId);
 
     diag.finishedAt = Date.now();
     diag.source = stream.source;
+    diag.quality = quality;
+    diag.itag = stream.itag;
+    diag.bitrate = stream.bitrate;
     diag.videoId = stream.videoId;
     diag.streamUrl = stream.url;
     saveDiagnostic(diag);
@@ -1020,8 +1030,13 @@ export async function resolveTrackStream(track: Track, force = false, quality?: 
 }
 
 export function clearStreamCache(trackId?: string): void {
-  if (trackId) streamCache.delete(trackId);
-  else streamCache.clear();
+  if (trackId) {
+    for (const k of [...streamCache.keys()]) {
+      if (k === trackId || k.startsWith(`${trackId}:`)) streamCache.delete(k);
+    }
+  } else {
+    streamCache.clear();
+  }
 }
 
 export function recordPlaybackError(url: string, mimeType?: string, code?: number): void {

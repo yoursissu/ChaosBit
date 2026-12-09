@@ -44,9 +44,9 @@ const QUALITY_CHOICES: { value: Quality; label: string }[] = [
 
 const TIER_LABEL: Record<Quality, string> = { high: "High", balanced: "Balanced", saver: "Data saver" };
 const TIER_DETAIL: Record<Quality, string> = {
-  high: "600 px artwork · preload on",
-  balanced: "300 px artwork · preload on",
-  saver: "100 px artwork · no preload",
+  high: "600 px artwork · preload on · High · best available",
+  balanced: "300 px artwork · preload on · Balanced · ~128 kbps (~58 MB/h)",
+  saver: "100 px artwork · no preload · Data saver · ~48 kbps (~21 MB/h)",
 };
 
 function Toggle({
@@ -345,8 +345,8 @@ export function SettingsView() {
           <Wifi size={16} /> Network &amp; audio quality
         </h2>
         <p className="settings-note">
-          Streams are a single fixed bitrate, so this profile governs the two places ChaosBit actually spends data:
-          artwork resolution and whether the next track is preloaded for crossfade.
+          This profile now also picks the audio stream's bitrate band: Saver ~48 kbps, Balanced ~128 kbps,
+          High best available. Artwork resolution and preloading follow the same profile.
         </p>
         <div className="setting-row">
           <span className="setting-text">

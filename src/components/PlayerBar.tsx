@@ -198,6 +198,7 @@ export function PlayerBar() {
               <div className="menu-backdrop" onClick={() => setSleepOpen(false)} />
               <div className="popover sleep-pop">
                 <span className="popover-label">Sleep timer</span>
+                <span className="popover-note">Volume fades out over the last 10 seconds.</span>
                 {[15, 30, 45, 60].map((m) => (
                   <button key={m} onClick={() => { setSleepTimer(m); setSleepOpen(false); }}>
                     <Moon size={14} /> In {m} minutes

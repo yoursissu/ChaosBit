@@ -937,11 +937,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (ni === -1) {
         if (s.autoPlay) {
           void autoExtend().then((ok) => {
-            if (!ok) engine.pause();
+            if (!ok) {
+              engine.pause();
+              if (sleepAfterTrack) { setSleepAfterTrack(false); toast("Sleep timer — stopped after track"); engine.restoreVolume(); sleepFadedRef.current = false; }
+            }
           });
           return;
         }
         engine.pause();
+        if (sleepAfterTrack) { setSleepAfterTrack(false); toast("Sleep timer — stopped after track"); engine.restoreVolume(); sleepFadedRef.current = false; }
         return;
       }
       setIndex(ni);
@@ -969,11 +973,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (ni === -1) {
         if (s.autoPlay) {
           void autoExtend().then((ok) => {
-            if (!ok) engine.pause();
+            if (!ok) {
+              engine.pause();
+              if (sleepAfterTrack) { setSleepAfterTrack(false); toast("Sleep timer — stopped after track"); engine.restoreVolume(); sleepFadedRef.current = false; }
+            }
           });
           return;
         }
         engine.pause();
+        if (sleepAfterTrack) { setSleepAfterTrack(false); toast("Sleep timer — stopped after track"); engine.restoreVolume(); sleepFadedRef.current = false; }
         return;
       }
       startAt(q, ni);
@@ -1380,6 +1388,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setSleepTimer = useCallback((minutes: number | null, mode: "minutes" | "track" = "minutes") => {
     if (minutes === null) {
+      if (sleepFadedRef.current) { engine.cancelFade(); sleepFadedRef.current = false; }
       setSleepEndsAt(null);
       setSleepAfterTrack(false);
       toast("Sleep timer off");
@@ -1416,12 +1425,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     sleepFadedRef.current = false;
     const id = window.setInterval(() => {
       const remaining = sleepEndsAt - Date.now();
-      if (remaining <= 3000 && !sleepFadedRef.current) {
+      if (remaining <= 10000 && remaining >= 2000 && !sleepFadedRef.current) {
         sleepFadedRef.current = true;
-        engine.fadeOut(3000);
+        engine.fadeOut(Math.max(2, remaining / 1000));
       }
       if (Date.now() >= sleepEndsAt) {
         engine.pause();
+        engine.restoreVolume();
         setSleepEndsAt(null);
         toast("Sleep timer finished — playback paused");
         sleepFadedRef.current = false;
@@ -1430,11 +1440,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(id);
   }, [sleepEndsAt, toast]);
 
+  // Fade out during the last 10 seconds of the track in track-mode.
+  useEffect(() => {
+    if (!sleepAfterTrack) { sleepFadedRef.current = false; return; }
+    sleepFadedRef.current = false;
+    const id = window.setInterval(() => {
+      const snap = engine.getSnapshot();
+      if (!snap.playing) return;
+      const remaining = (snap.duration || 0) - (snap.time || 0);
+      if (remaining <= 10 && remaining >= 2 && !sleepFadedRef.current) {
+        sleepFadedRef.current = true;
+        engine.fadeOut(Math.max(2, remaining));
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [sleepAfterTrack]);
+
   useEffect(() => {
     if (sleepAfterTrack && index !== sleepArmedIndex.current) {
       engine.pause();
+      engine.restoreVolume();
       setSleepAfterTrack(false);
       toast("Sleep timer — stopped after track");
+      sleepFadedRef.current = false;
     }
   }, [index, sleepAfterTrack, toast]);
 
@@ -1517,6 +1545,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const id = window.setTimeout(() => persistSession(), 300);
     return () => window.clearTimeout(id);
   }, [queue, index, persistSession]);
+
+  // Cancel sleep fade if playback is paused manually.
+  useEffect(() => {
+    let last = engine.getSnapshot().playing;
+    const unsub = engine.subscribe(() => {
+      const playing = engine.getSnapshot().playing;
+      if (last && !playing && sleepFadedRef.current) {
+        sleepFadedRef.current = false;
+        engine.restoreVolume();
+      }
+      last = playing;
+    });
+    return () => { if (typeof unsub === "function") (unsub as () => void)(); };
+  }, []);
 
   // Persist session on pause.
   useEffect(() => {

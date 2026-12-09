@@ -42,6 +42,8 @@ class AudioEngine {
   private armed: Track | null = null;
   private fading = false;
   private fadeTimer = 0;
+  private sleepFading = false;
+  private sleepFadeTimer = 0;
   private raf = 0;
   private lastEmit = 0;
   private lastSilenceCheck = 0;
@@ -498,17 +500,34 @@ class AudioEngine {
     this.emit(true);
   }
 
-  fadeOut(ms = 3000) {
+  fadeOut(seconds = 10) {
+    // seconds may be fractional; guard minimum handled by caller, but clamp here.
+    const dur = Math.max(0.05, seconds);
+    // cancel any prior sleep fade
+    if (this.sleepFadeTimer) { window.clearInterval(this.sleepFadeTimer); this.sleepFadeTimer = 0; }
+    this.sleepFading = true;
+    const targetVol = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+    if (this.ytMode) {
+      const start = targetVol * 100;
+      const steps = Math.max(1, Math.round(dur * 20));
+      let i = 0;
+      this.sleepFadeTimer = window.setInterval(() => {
+        i += 1;
+        try { this.ytPlayer?.setVolume?.(Math.max(0, Math.round(start * (1 - i / steps)))); } catch { /* ignore */ }
+        if (i >= steps) { window.clearInterval(this.sleepFadeTimer); this.sleepFadeTimer = 0; }
+      }, (dur * 1000) / steps);
+      return;
+    }
     if (this.directMode && this.directEl) {
       const el = this.directEl;
       const start = el.volume;
-      const steps = 20;
+      const steps = Math.max(1, Math.round(dur * 20));
       let i = 0;
-      const id = window.setInterval(() => {
+      this.sleepFadeTimer = window.setInterval(() => {
         i += 1;
         try { el.volume = Math.max(0, start * (1 - i / steps)); } catch { /* ignore */ }
-        if (i >= steps) window.clearInterval(id);
-      }, ms / steps);
+        if (i >= steps) { window.clearInterval(this.sleepFadeTimer); this.sleepFadeTimer = 0; }
+      }, (dur * 1000) / steps);
       return;
     }
     if (this.ctx && this.master) {
@@ -516,7 +535,65 @@ class AudioEngine {
       const t = ctx.currentTime;
       this.master.gain.cancelScheduledValues(t);
       this.master.gain.setValueAtTime(this.master.gain.value, t);
-      this.master.gain.linearRampToValueAtTime(0.0001, t + ms / 1000);
+      this.master.gain.linearRampToValueAtTime(0.0001, t + dur);
+    }
+  }
+
+  cancelFade() {
+    if (!this.sleepFading) return;
+    this.sleepFading = false;
+    if (this.sleepFadeTimer) { window.clearInterval(this.sleepFadeTimer); this.sleepFadeTimer = 0; }
+    const target = this.cfg.muted ? 0 : Math.max(0.0001, this.cfg.volume ** 1.8);
+    // ramp up over ~1s
+    if (this.ytMode) {
+      const end = this.cfg.muted ? 0 : Math.round(this.cfg.volume * 100);
+      const steps = 20;
+      let i = 0;
+      const id = window.setInterval(() => {
+        i += 1;
+        try { this.ytPlayer?.setVolume?.(Math.round(end * (i / steps))); } catch { /* ignore */ }
+        if (i >= steps) window.clearInterval(id);
+      }, 50);
+      return;
+    }
+    if (this.directMode && this.directEl) {
+      const el = this.directEl;
+      const start = el.volume;
+      const end = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+      const steps = 20;
+      let i = 0;
+      const id = window.setInterval(() => {
+        i += 1;
+        try { el.volume = start + (end - start) * (i / steps); } catch { /* ignore */ }
+        if (i >= steps) window.clearInterval(id);
+      }, 50);
+      return;
+    }
+    if (this.ctx && this.master) {
+      const ctx = this.ctx;
+      const t = ctx.currentTime;
+      this.master.gain.cancelScheduledValues(t);
+      this.master.gain.setValueAtTime(this.master.gain.value, t);
+      this.master.gain.linearRampToValueAtTime(target, t + 1);
+    }
+  }
+
+  restoreVolume() {
+    this.sleepFading = false;
+    if (this.sleepFadeTimer) { window.clearInterval(this.sleepFadeTimer); this.sleepFadeTimer = 0; }
+    if (this.ytMode) {
+      try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+      return;
+    }
+    if (this.directMode && this.directEl) {
+      this.directEl.volume = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+      return;
+    }
+    if (this.ctx && this.master) {
+      const ctx = this.ctx;
+      const target = this.cfg.muted ? 0.0001 : Math.max(0.0001, this.cfg.volume ** 1.8);
+      this.master.gain.cancelScheduledValues(ctx.currentTime);
+      this.master.gain.setValueAtTime(target, ctx.currentTime);
     }
   }
 
@@ -556,6 +633,7 @@ class AudioEngine {
   }
 
   pause() {
+    if (this.sleepFading) this.restoreVolume();
     if (this.directMode) {
       if (this.directEl) this.directEl.pause();
       this.stopClock();

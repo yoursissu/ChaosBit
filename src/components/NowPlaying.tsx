@@ -356,6 +356,7 @@ export function NowPlaying() {
           <div className="np-sheet-card" onClick={(e) => e.stopPropagation()}>
             <div className="np-sheet-handle" />
             <h3 className="np-sheet-title">Sleep timer</h3>
+            <p className="np-sheet-note">Volume fades out over the last 10 seconds.</p>
             <div className="np-more-list">
               {[15, 30, 45, 60].map((minutes) => (
                 <button

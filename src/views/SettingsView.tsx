@@ -15,6 +15,7 @@ import {
   Wifi,
   KeyRound,
   LogIn,
+  Share2,
 } from "lucide-react";
 import { useApp } from "../state/store";
 import { AudioPipeline, PipelineSummary } from "../components/AudioPipeline";
@@ -22,7 +23,8 @@ import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
-import { clearInstanceHealth, getInstanceHealth, getCustomPipedInstance, getLastResolveDiagnostic, setCustomPipedInstance } from "../lib/streams";
+import { clearInstanceHealth, getInstanceHealth, getCustomPipedInstance, getLastResolveDiagnostic, getResolveDiagnosticHistory, setCustomPipedInstance } from "../lib/streams";
+import { installedVersion } from "../lib/updates";
 import { redirectUrl } from "../lib/auth";
 import {
   listSources,
@@ -903,6 +905,53 @@ export function SettingsView() {
             }}
           >
             <Copy size={14} /> Copy diagnostics
+          </button>
+          <button
+            className="pill-btn"
+            onClick={async () => {
+              const history = getResolveDiagnosticHistory();
+              if (!history.length) { toast("No diagnostic to share"); return; }
+              const version = await installedVersion();
+              const hostOf = (u?: string) => { try { return u ? new URL(u).host : ""; } catch { return u || ""; } };
+              const lines: string[] = [];
+              lines.push(`ChaosBit diagnostics — v${version} — ${new Date().toLocaleString()}`);
+              const ua = navigator.userAgent;
+              const os = /Android/i.test(ua) ? "Android" : /iPhone|iPad/i.test(ua) ? "iOS" : "Desktop";
+              const webview = /wv\)/i.test(ua) || /WebView/i.test(ua) ? "WebView" : "Browser";
+              lines.push(`Device: ${os} (${webview}) · Network: ${networkLabel(network)} · Quality: ${TIER_LABEL[audioTier]}`);
+              lines.push("");
+              history.forEach((d, idx) => {
+                lines.push(`${idx + 1}) ${d.title} — ${d.artist} · ${new Date(d.startedAt).toLocaleTimeString()} · source: ${d.source}${d.videoId ? " · video " + d.videoId : ""}`);
+                if (d.itag || d.mimeType || d.bitrate) {
+                  lines.push(`   ${[d.itag ? "itag " + d.itag : "", d.mimeType || "", d.bitrate ? d.bitrate + " kbps" : ""].filter(Boolean).join(" · ")}`);
+                }
+                for (const a of d.attempts) {
+                  const status = a.ok ? "ok" : `FAILED${a.status ? " " + a.status : ""}${a.error ? ": " + a.error : ""}`;
+                  lines.push(`   ${a.stage} ${hostOf(a.instance)} — ${status}${a.ms ? ` (${a.ms}ms)` : ""}`);
+                }
+                if (d.error) lines.push(`   error: ${d.error}`);
+                lines.push("");
+              });
+              lines.push("Instance health:");
+              for (const s of getInstanceHealth()) {
+                const st = s.health.streams.ok === true ? "up" : s.health.streams.ok === false ? "down" : "unknown";
+                lines.push(`  ${hostOf(s.instance)} (${s.source}) — ${st}`);
+              }
+              const text = lines.join("\n");
+              try {
+                const { Share } = await import("@capacitor/share");
+                await Share.share({ title: "ChaosBit diagnostics", text, dialogTitle: "Share diagnostics" });
+              } catch {
+                try {
+                  await navigator.clipboard?.writeText(text);
+                  toast("Diagnostics copied");
+                } catch {
+                  toast("Could not share");
+                }
+              }
+            }}
+          >
+            <Share2 size={14} /> Share diagnostics
           </button>
         </div>
       </section>

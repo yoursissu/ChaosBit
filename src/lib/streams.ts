@@ -13,6 +13,7 @@ const HEALTH_CACHE_KEY = "chaosbit:piped:health:v2";
 const PIPED_LIST_KEY = "chaosbit:piped:instances:v1";
 const INVIDIOUS_LIST_KEY = "chaosbit:invidious:instances:v1";
 const RESOLVE_DIAG_KEY = "chaosbit:playback:resolve-diag:v2";
+const RESOLVE_DIAG_HISTORY_KEY = "chaosbit:playback:resolve-diag-history:v1";
 const LAST_VIDEO_KEY = "chaosbit:piped:last-video";
 const ROTATION_KEY = "chaosbit:piped:rotation";
 
@@ -53,6 +54,7 @@ export interface ResolveAttempt {
   error?: string;
   ok: boolean;
   at: number;
+  ms?: number;
 }
 
 export interface ResolveDiagnostic {
@@ -64,6 +66,7 @@ export interface ResolveDiagnostic {
   source: "piped" | "invidious" | "none";
   quality?: Quality;
   itag?: number;
+  mimeType?: string;
   bitrate?: number;
   videoId?: string;
   streamUrl?: string;
@@ -434,10 +437,13 @@ async function fetchJson(url: string, timeout = REQUEST_TIMEOUT_MS): Promise<{ s
 // ---------- diagnostics ----------
 
 let currentDiagnostic: ResolveDiagnostic | null = readJson<ResolveDiagnostic | null>(RESOLVE_DIAG_KEY, null);
+let diagnosticHistory: ResolveDiagnostic[] = readJson<ResolveDiagnostic[]>(RESOLVE_DIAG_HISTORY_KEY, []);
 
 function saveDiagnostic(diag: ResolveDiagnostic): void {
   currentDiagnostic = diag;
   writeJson(RESOLVE_DIAG_KEY, diag);
+  diagnosticHistory = [diag, ...diagnosticHistory].slice(0, 5);
+  writeJson(RESOLVE_DIAG_HISTORY_KEY, diagnosticHistory);
 }
 
 export function getLastPlaybackDiagnostic(): ResolveDiagnostic | null {
@@ -445,7 +451,11 @@ export function getLastPlaybackDiagnostic(): ResolveDiagnostic | null {
 }
 
 export function getLastResolveDiagnostic(): ResolveDiagnostic | null {
-  return currentDiagnostic;
+  return currentDiagnostic ?? diagnosticHistory[0] ?? null;
+}
+
+export function getResolveDiagnosticHistory(): ResolveDiagnostic[] {
+  return diagnosticHistory;
 }
 
 // ---------- search ----------
@@ -854,6 +864,7 @@ export async function resolveTrackStream(track: Track, force = false, quality?: 
       diag.source = cached.stream.source;
       diag.quality = quality;
       diag.itag = cached.stream.itag;
+      diag.mimeType = cached.stream.mimeType;
       diag.bitrate = cached.stream.bitrate;
       diag.videoId = cached.stream.videoId;
       diag.streamUrl = cached.stream.url;
@@ -1006,6 +1017,7 @@ export async function resolveTrackStream(track: Track, force = false, quality?: 
     diag.source = stream.source;
     diag.quality = quality;
     diag.itag = stream.itag;
+    diag.mimeType = stream.mimeType;
     diag.bitrate = stream.bitrate;
     diag.videoId = stream.videoId;
     diag.streamUrl = stream.url;

@@ -62,6 +62,18 @@ class AudioEngine {
   private stereoPanner: StereoPannerNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private normalizeEnabled = false;
+  private normGain = 1;
+  private normTimer = 0;
+  private normSamples = 0;
+  private normSumSq = 0;
+  private loudnessMap: Record<string, number> = (() => {
+    try {
+      const raw = localStorage.getItem("chaosbit:loudness:v1");
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  })();
   private stereoWidth = 0;
   private bitExact = false;
   private outputSinkId = "";
@@ -418,11 +430,17 @@ class AudioEngine {
       this.current = track;
       this.ytVideoId = ytId;
       this.silenceSince = null;
+      if (this.normalizeEnabled) {
+        const rms = this.loadLoudness(track.id);
+        this.normGain = rms ? this.clampNormGain(this.NORM_TARGET_RMS / rms) : 1;
+      } else {
+        this.normGain = 1;
+      }
       try {
         const player = await this.ensureYtPlayer();
         player.loadVideoById(ytId);
         if (autoplay) player.playVideo?.();
-        if (this.cfg.volume !== undefined) player.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100));
+        if (this.cfg.volume !== undefined) player.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume * this.normGain) * 100));
       } catch {
         this.onError?.("Could not load this track. Skipping…");
       }
@@ -459,6 +477,8 @@ class AudioEngine {
     this.current = track;
     this.silenceSince = null;
     this.applyVolume();
+    if (this.normalizeEnabled) this.startNormMeasurement(track.id);
+    else { this.normGain = 1; this.applyNormGain(true); }
     if (autoplay) {
       try {
         await slot.el.play();
@@ -488,9 +508,16 @@ class AudioEngine {
     this.current = track;
     this.directMode = true;
     this.active = 0; // keep active index sane
+    if (this.normalizeEnabled) {
+      const rms = this.loadLoudness(track.id);
+      this.normGain = rms ? this.clampNormGain(this.NORM_TARGET_RMS / rms) : 1;
+    } else {
+      this.normGain = 1;
+    }
+    this.applyNormGain(true);
     if (autoplay) {
       try {
-        el.volume = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+        el.volume = this.cfg.muted ? 0 : Math.max(0, Math.min(1, this.cfg.volume * this.normGain));
         await el.play();
       } catch {
         this.onError?.("Playback was blocked. Press play to start.");
@@ -609,6 +636,96 @@ class AudioEngine {
       this.compressor.ratio.value = on ? 12 : 1;
       this.compressor.threshold.value = on ? -24 : 0;
     }
+    if (!on) {
+      this.normGain = 1;
+      this.stopNormMeasurement();
+      this.applyNormGain(true);
+    } else {
+      this.applyNormGain(true);
+      if (this.current && !this.directMode && !this.ytMode) this.startNormMeasurement(this.current.id);
+    }
+  }
+
+  // Target RMS for per-track loudness normalization (≈ -20 dBFS).
+  private readonly NORM_TARGET_RMS = 0.1;
+
+  private clampNormGain(g: number): number {
+    if (!isFinite(g) || g <= 0) return 1;
+    return Math.min(2.0, Math.max(0.25, g));
+  }
+
+  private loadLoudness(id: string): number | null {
+    const v = this.loudnessMap[id];
+    return typeof v === "number" && isFinite(v) && v > 0 ? v : null;
+  }
+
+  private saveLoudness(id: string, rms: number) {
+    this.loudnessMap[id] = rms;
+    try { localStorage.setItem("chaosbit:loudness:v1", JSON.stringify(this.loudnessMap)); } catch { /* ignore */ }
+  }
+
+  private applyNormGain(immediate: boolean) {
+    const g = this.normalizeEnabled ? this.normGain : 1;
+    if (this.ytMode) {
+      try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume * g) * 100)); } catch { /* ignore */ }
+      return;
+    }
+    if (this.directMode) {
+      if (this.directEl) this.directEl.volume = this.cfg.muted ? 0 : Math.max(0, Math.min(1, this.cfg.volume * g));
+      return;
+    }
+    if (!this.ctx || !this.preamp) return;
+    const t = this.ctx.currentTime;
+    this.preamp.gain.cancelScheduledValues(t);
+    if (immediate) {
+      this.preamp.gain.setValueAtTime(g, t);
+    } else {
+      this.preamp.gain.setValueAtTime(this.preamp.gain.value, t);
+      this.preamp.gain.linearRampToValueAtTime(g, t + 0.5);
+    }
+  }
+
+  private stopNormMeasurement() {
+    if (this.normTimer) { window.clearInterval(this.normTimer); this.normTimer = 0; }
+  }
+
+  private startNormMeasurement(trackId: string) {
+    this.stopNormMeasurement();
+    this.normSamples = 0;
+    this.normSumSq = 0;
+    const rms = this.loadLoudness(trackId);
+    if (rms) {
+      this.normGain = this.clampNormGain(this.NORM_TARGET_RMS / rms);
+    } else {
+      this.normGain = 1;
+    }
+    this.applyNormGain(true);
+    if (!this.normalizeEnabled) return;
+    this.normTimer = window.setInterval(() => {
+      if (!this.normalizeEnabled || this.directMode || this.ytMode || !this.analyser || !this.ctx) return;
+      const slot = this.slots[this.active];
+      if (!slot || slot.el.paused) return;
+      const buf = new Float32Array(this.analyser.fftSize);
+      this.analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const sampleRms = Math.sqrt(sum / buf.length);
+      if (isFinite(sampleRms) && sampleRms > 0) {
+        this.normSumSq += sampleRms * sampleRms;
+        this.normSamples += 1;
+      }
+      if (this.normSamples >= 10 && (this.normSamples === 10 || this.normSamples % 5 === 0)) {
+        const overallRms = Math.sqrt(this.normSumSq / this.normSamples);
+        if (overallRms > 0) {
+          if (this.current?.id) this.saveLoudness(this.current.id, overallRms);
+          const newGain = this.clampNormGain(this.NORM_TARGET_RMS / overallRms);
+          if (Math.abs(newGain - this.normGain) > 0.02) {
+            this.normGain = newGain;
+            this.applyNormGain(false);
+          }
+        }
+      }
+    }, 1000);
   }
 
   playCurrent() {
@@ -702,11 +819,12 @@ class AudioEngine {
   setVolume(volume: number) {
     this.cfg.volume = Math.min(1, Math.max(0, volume));
     if (this.ytMode) {
-      try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+      try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume * this.normGain) * 100)); } catch { /* ignore */ }
     } else if (this.directMode) {
-      if (this.directEl) this.directEl.volume = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+      if (this.directEl) this.directEl.volume = this.cfg.muted ? 0 : Math.max(0, Math.min(1, this.cfg.volume * this.normGain));
     } else {
       this.applyVolume();
+      if (this.normalizeEnabled) this.applyNormGain(true);
     }
     this.emit(true);
   }
@@ -714,11 +832,12 @@ class AudioEngine {
   setMuted(muted: boolean) {
     this.cfg.muted = muted;
     if (this.ytMode) {
-      try { this.ytPlayer?.setVolume?.(Math.round((muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+      try { this.ytPlayer?.setVolume?.(Math.round((muted ? 0 : this.cfg.volume * this.normGain) * 100)); } catch { /* ignore */ }
     } else if (this.directMode) {
-      if (this.directEl) this.directEl.volume = muted ? 0 : Math.max(0, this.cfg.volume);
+      if (this.directEl) this.directEl.volume = muted ? 0 : Math.max(0, Math.min(1, this.cfg.volume * this.normGain));
     } else {
       this.applyVolume();
+      if (this.normalizeEnabled) this.applyNormGain(true);
     }
     this.emit(true);
   }
@@ -893,6 +1012,7 @@ class AudioEngine {
   }
 
   private handleEnded(idx: number) {
+    this.stopNormMeasurement();
     if (!this.ctx) return;
     if (idx !== this.active) return;
     if (this.fading) return;

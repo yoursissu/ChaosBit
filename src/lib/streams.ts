@@ -590,14 +590,25 @@ interface PipedStreamsResponse {
   message?: string;
 }
 
+function supportsMime(mime: string): boolean {
+  try {
+    const a = document.createElement("audio");
+    return a.canPlayType(mime || "") !== "";
+  } catch {
+    return true;
+  }
+}
+
 function pipedAudioScore(stream: PipedAudioStream): number {
   const mime = (stream.mimeType ?? "").toLowerCase();
   const codec = (stream.codec ?? "").toLowerCase();
   let score = stream.bitrate ?? 0;
-  if (mime.includes("opus") || codec.includes("opus")) score += 1_000_000;
-  else if (mime.includes("mp4") || mime.includes("m4a") || codec.includes("mp4a")) score += 500_000;
-  if (stream.itag === 251) score += 2_000_000;
-  if (stream.itag === 140) score += 1_000_000;
+  // Prefer AAC/m4a (itag 140): plays in every Android WebView.
+  if (stream.itag === 140) score += 3_000_000;
+  if (mime.includes("mp4") || mime.includes("m4a") || codec.includes("mp4a")) score += 1_000_000;
+  // Opus/WebM (itag 251) only when no 140 stream exists.
+  if (stream.itag === 251) score += 1_000_000;
+  if (mime.includes("opus") || codec.includes("opus")) score += 500_000;
   return score;
 }
 
@@ -638,8 +649,10 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
       }
     }
 
-    audioOnly.sort((a, b) => pipedAudioScore(b) - pipedAudioScore(a));
-    const best = audioOnly[0];
+    const supported = audioOnly.filter((s) => supportsMime(s.mimeType ?? ""));
+    const pool = supported.length ? supported : audioOnly;
+    pool.sort((a, b) => pipedAudioScore(b) - pipedAudioScore(a));
+    const best = pool[0];
     const stream: TrackStream = {
       url: best.url as string,
       videoId,
@@ -719,21 +732,25 @@ async function streamFromInvidious(instance: string, videoId: string, track: Tra
       }
     }
 
-    const sorted = [...candidates].sort((a: any, b: any) => {
+    const supported = candidates.filter((f: any) => supportsMime(String(f?.type ?? "")));
+    const pool = supported.length ? supported : candidates;
+    const sorted = [...pool].sort((a: any, b: any) => {
       const itagA = Number(a?.itag ?? 0);
       const itagB = Number(b?.itag ?? 0);
       let scoreA = Number(a?.bitrate ?? 0);
       let scoreB = Number(b?.bitrate ?? 0);
-      if (itagA === 251) scoreA += 2_000_000;
-      if (itagB === 251) scoreB += 2_000_000;
-      if (itagA === 140) scoreA += 1_000_000;
-      if (itagB === 140) scoreB += 1_000_000;
+      // Prefer AAC/m4a (itag 140) first.
+      if (itagA === 140) scoreA += 3_000_000;
+      if (itagB === 140) scoreB += 3_000_000;
       const typeA = String(a?.type ?? "").toLowerCase();
       const typeB = String(b?.type ?? "").toLowerCase();
+      if (typeA.includes("mp4") || typeA.includes("m4a")) scoreA += 1_000_000;
+      if (typeB.includes("mp4") || typeB.includes("m4a")) scoreB += 1_000_000;
+      // Opus/WebM (itag 251) only as fallback.
+      if (itagA === 251) scoreA += 1_000_000;
+      if (itagB === 251) scoreB += 1_000_000;
       if (typeA.includes("opus")) scoreA += 500_000;
       if (typeB.includes("opus")) scoreB += 500_000;
-      if (typeA.includes("mp4") || typeA.includes("m4a")) scoreA += 250_000;
-      if (typeB.includes("mp4") || typeB.includes("m4a")) scoreB += 250_000;
       return scoreB - scoreA;
     });
 
@@ -998,6 +1015,20 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
 export function clearStreamCache(trackId?: string): void {
   if (trackId) streamCache.delete(trackId);
   else streamCache.clear();
+}
+
+export function recordPlaybackError(url: string, mimeType?: string, code?: number): void {
+  try {
+    let host = url;
+    try { host = new URL(url).host; } catch { /* keep url */ }
+    const detail = `playback failed: host=${host} mime=${mimeType ?? "?"} code=${code ?? "?"} url=${url}`;
+    if (currentDiagnostic) {
+      currentDiagnostic.error = detail;
+      saveDiagnostic(currentDiagnostic);
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 export function setPipedInstance(url: string): void {

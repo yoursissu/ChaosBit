@@ -90,7 +90,7 @@ export function PlayerBar() {
           <span className="now-artist">{currentTrack?.artist ?? t("player.pickTrack")}</span>
           {playback.state === "loading" && currentTrack && (
             <span className="now-status loading" role="status">
-              Loading full song…
+              {playback.message || "Loading full song…"}
             </span>
           )}
           {playback.state === "error" && currentTrack && (

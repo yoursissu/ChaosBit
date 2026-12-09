@@ -376,6 +376,17 @@ class AudioEngine {
     return el;
   }
 
+  prime() {
+    try {
+      const ctx = this.ensureContext();
+      if (ctx.state === "suspended") void ctx.resume();
+    } catch { /* ignore */ }
+    try {
+      const el = this.ensureDirect();
+      void el.play().then(() => { try { el.pause(); } catch { /* ignore */ } }).catch(() => { /* ignore */ });
+    } catch { /* ignore */ }
+  }
+
   async play(track: Track, autoplay = true) {
     // CORS probe: if the host does not allow CORS, use direct (non-graph) playback.
     const isRemote = /^https?:/i.test(track.src) && !track.local;
@@ -870,16 +881,26 @@ class AudioEngine {
   }
 }
 
+const CORS_CACHE_TTL = 10 * 60 * 1000;
+const corsCache = new Map<string, { ok: boolean; at: number }>();
+
 async function corsAllowed(url: string): Promise<boolean> {
+  let host = url;
+  try { host = new URL(url).host; } catch { /* keep */ }
+  const cached = corsCache.get(host);
+  if (cached && Date.now() - cached.at < CORS_CACHE_TTL) return cached.ok;
+  let ok = false;
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 5000);
     await fetch(url, { method: "GET", mode: "cors", cache: "no-store", signal: ctrl.signal, headers: { Range: "bytes=0-0" } });
     clearTimeout(t);
-    return true;
+    ok = true;
   } catch {
-    return false;
+    ok = false;
   }
+  corsCache.set(host, { ok, at: Date.now() });
+  return ok;
 }
 
 export const engine = new AudioEngine();

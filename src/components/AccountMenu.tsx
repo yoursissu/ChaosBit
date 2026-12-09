@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   ChevronRight,
@@ -12,7 +12,6 @@ import {
   Settings as SettingsIcon,
   SlidersHorizontal,
   Sparkles,
-  UserPlus,
   UserRound,
 } from "lucide-react";
 import { useApp } from "../state/store";
@@ -34,9 +33,15 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
     authConfigured,
     signInWithGoogle,
     signOutAccount,
+    switchGoogleAccount,
     toast,
     audioTier,
   } = useApp();
+  const [confirmLogout, setConfirmLogout] = useState(false);
+
+  useEffect(() => {
+    if (!open) setConfirmLogout(false);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -56,20 +61,17 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
 
   const switchAccount = () => {
     onClose();
-    void (async () => {
-      if (account) await signOutAccount();
-      if (authConfigured) void signInWithGoogle();
-      else toast("Google sign-in is not configured in this build");
-    })();
+    void switchGoogleAccount();
   };
 
-  const logOut = () => {
+  const confirmSignOut = () => {
+    setConfirmLogout(false);
     onClose();
-    if (account) void signOutAccount();
-    else toast("You are not signed in");
+    void signOutAccount();
   };
 
-  const addAccount = () => {
+  /** The Log In tile: starts the normal Google flow, nothing else. */
+  const logIn = () => {
     onClose();
     if (authConfigured) void signInWithGoogle();
     else toast("Google sign-in is not configured in this build");
@@ -127,10 +129,12 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
       <div className="menu-divider" />
 
       <div className="menu-actions">
-        <button className="menu-action" role="menuitem" onClick={switchAccount}>
-          <UserRound size={20} />
-          <span>Switch Account</span>
-        </button>
+        {account && (
+          <button className="menu-action" role="menuitem" onClick={switchAccount}>
+            <UserRound size={20} />
+            <span>Switch Account</span>
+          </button>
+        )}
         <button className="menu-action" role="menuitem" onClick={() => go(() => navigate({ type: "settings" }))}>
           <SettingsIcon size={20} />
           <span>App Settings</span>
@@ -164,10 +168,17 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
           <Sparkles size={20} />
           <span>What&apos;s New</span>
         </button>
-        <button className="menu-action logout" role="menuitem" onClick={logOut}>
-          <LogOut size={20} />
-          <span>Log Out</span>
-        </button>
+        {account ? (
+          <button className="menu-action logout" role="menuitem" onClick={() => setConfirmLogout(true)}>
+            <LogOut size={20} />
+            <span>Log Out</span>
+          </button>
+        ) : (
+          <button className="menu-action" role="menuitem" onClick={logIn}>
+            <LogIn size={20} />
+            <span>Log In</span>
+          </button>
+        )}
       </div>
 
       <div className="menu-divider" />
@@ -195,36 +206,39 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
       <div className="menu-section">
         <span className="menu-section-label">Google Account</span>
         {account ? (
-          <>
-            <div className="account-chip menu-account">
-              {account.avatar ? (
-                <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
-              ) : (
-                <span className="account-fallback">{account.name.slice(0, 1).toUpperCase()}</span>
-              )}
-              <span className="setting-text">
-                <strong>{account.name}</strong>
-                <em>{account.email}</em>
-              </span>
-            </div>
-            <button className="menu-action" role="menuitem" onClick={switchAccount}>
-              <UserPlus size={20} />
-              <span>Switch Google account</span>
-            </button>
-            <button className="menu-action" role="menuitem" onClick={logOut}>
-              <LogOut size={20} />
-              <span>Sign out</span>
-            </button>
-          </>
+          <div className="account-chip menu-account">
+            {account.avatar ? (
+              <img src={account.avatar} alt="" referrerPolicy="no-referrer" />
+            ) : (
+              <span className="account-fallback">{account.name.slice(0, 1).toUpperCase()}</span>
+            )}
+            <span className="setting-text">
+              <strong>{account.name}</strong>
+              <em>{account.email}</em>
+            </span>
+          </div>
         ) : (
-          <button className="menu-action" role="menuitem" onClick={addAccount}>
-            <LogIn size={20} />
-            <span>Continue with Google</span>
-            <em>{authConfigured ? "Ready" : "Not configured"}</em>
-          </button>
+          <p className="menu-account-empty">Not signed in</p>
         )}
       </div>
 
+      {confirmLogout && account && (
+        <div className="menu-confirm-scrim" onClick={() => setConfirmLogout(false)}>
+          <div
+            className="menu-confirm"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="logout-question"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p id="logout-question">Log out of {account.name}?</p>
+            <div className="menu-confirm-actions">
+              <button className="menu-confirm-cancel" onClick={() => setConfirmLogout(false)}>Cancel</button>
+              <button className="menu-confirm-ok" onClick={confirmSignOut}>Log out</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

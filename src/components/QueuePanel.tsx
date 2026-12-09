@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Heart, Play, Pause, SkipBack, SkipForward, Volume2, GripVertical, Infinity as InfinityIcon, MoreHorizontal, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Heart, Play, Pause, SkipBack, SkipForward, Volume2, GripVertical, Infinity as InfinityIcon, X, Trash2 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
 import { formatTime } from "../lib/utils";
 
@@ -10,7 +10,9 @@ export function QueuePanel() {
     queue,
     index,
     currentTrack,
-    moveInQueue,
+    removeFromQueue,
+    clearUpcoming,
+    reorderQueue,
     toggle,
     next,
     prev,
@@ -21,21 +23,52 @@ export function QueuePanel() {
     isLiked,
   } = useApp();
   const snap = usePlayback();
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!queueOpen) return;
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setQueueOpen(false); };
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
-  }, [queueOpen]);
+  }, [queueOpen, setQueueOpen]);
 
   if (!queueOpen) return null;
 
-  const upNext = queue.map((t, i) => ({ t, i })).filter(({ i }) => i !== index);
+  const upcoming = queue.map((t, i) => ({ t, i })).filter(({ i }) => i > index);
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? (snap.time / duration) * 100 : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
+
+  // Pointer drag: the handle moves the row under the pointer, live.
+  const startDrag = (rowIndex: number) => (event: React.PointerEvent) => {
+    event.preventDefault();
+    setDragging(rowIndex);
+    const move = (e: PointerEvent) => {
+      const list = listRef.current;
+      if (!list) return;
+      const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-queue-index]"));
+      const el = rows.find((row) => {
+        const box = row.getBoundingClientRect();
+        return e.clientY >= box.top && e.clientY <= box.bottom;
+      });
+      if (!el) return;
+      const target = Number(el.dataset.queueIndex);
+      if (!Number.isFinite(target) || target === rowIndex) return;
+      reorderQueue(rowIndex, target);
+      rowIndex = target;
+      setDragging(target);
+    };
+    const up = () => {
+      setDragging(null);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
 
   return (
     <div className="queue-overlay" onClick={() => setQueueOpen(false)}>
@@ -55,47 +88,55 @@ export function QueuePanel() {
               <button className={`icon-btn ${liked ? "liked" : ""}`} onClick={() => toggleLike(currentTrack)} aria-label="Like">
                 <Heart size={18} fill={liked ? "currentColor" : "none"} />
               </button>
-              <button className="icon-btn" aria-label="More">
-                <MoreHorizontal size={18} />
-              </button>
             </div>
           </div>
         )}
 
         <div className="queue-head">
           <h3>Queue</h3>
-          <button className="queue-select-btn">Select</button>
+          {upcoming.length > 0 && (
+            <button className="queue-clear" onClick={clearUpcoming}>
+              <Trash2 size={13} /> Clear
+            </button>
+          )}
         </div>
 
         <div className="queue-autoplay">
           <div className="icon-tile violet"><InfinityIcon size={18} /></div>
           <div className="queue-autoplay-text">
             <strong>AutoPlay</strong>
-            <span>Similar music, selected to play next</span>
+            <span>{settings.autoPlay ? "Similar music plays when the queue ends" : "Off — playback stops at the last track"}</span>
           </div>
-          <button className="icon-btn" aria-label="Add to queue">
-            <Plus size={18} />
+          <button
+            className={`switch ${settings.autoPlay ? "on" : ""}`}
+            onClick={() => updateSettings({ autoPlay: !settings.autoPlay })}
+            role="switch"
+            aria-checked={settings.autoPlay}
+            aria-label="AutoPlay"
+            type="button"
+          >
+            <span />
           </button>
         </div>
 
-        <div className="queue-list">
-          {upNext.length === 0 && <p className="side-hint">Nothing queued after this track.</p>}
-          {upNext.map(({ t, i }) => (
+        <div className="queue-list" ref={listRef}>
+          {upcoming.length === 0 && <p className="side-hint">Nothing queued after this track.</p>}
+          {upcoming.map(({ t, i }) => (
             <div
               key={`${t.id}-${i}`}
-              className={`queue-row ${i === index ? "current" : ""}`}
-              draggable
-              onDragStart={() => setDragIndex(i)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => {
-                if (dragIndex !== null && dragIndex !== i) {
-                  const dir = i > dragIndex ? 1 : -1;
-                  const steps = Math.abs(i - dragIndex);
-                  for (let s = 0; s < steps; s++) moveInQueue(dragIndex + (dir > 0 ? s : -s), dir as -1 | 1);
-                }
-                setDragIndex(null);
-              }}
+              data-queue-index={i}
+              className={`queue-row ${dragging === i ? "dragging" : ""}`}
             >
+              <span
+                className="q-handle"
+                onPointerDown={startDrag(i)}
+                role="button"
+                tabIndex={0}
+                aria-label={`Reorder ${t.title}`}
+                title="Drag to reorder"
+              >
+                <GripVertical size={16} />
+              </span>
               <span className="q-art">
                 {t.artwork ? <img src={t.artwork} alt="" /> : <span className="art-fallback" />}
               </span>
@@ -103,7 +144,9 @@ export function QueuePanel() {
                 <span className="q-title">{t.title}</span>
                 <span className="q-artist">{t.artist}</span>
               </span>
-              <span className="q-handle"><GripVertical size={16} /></span>
+              <button className="icon-btn q-remove" onClick={() => removeFromQueue(i)} aria-label={`Remove ${t.title} from queue`}>
+                <X size={16} />
+              </button>
             </div>
           ))}
         </div>
@@ -123,7 +166,7 @@ export function QueuePanel() {
             />
             <div className="np-times">
               <span>{formatTime(snap.time)}</span>
-              <span>-{formatTime(Math.max(0, duration - snap.time))}</span>
+              <span>{formatTime(duration)}</span>
             </div>
           </div>
           <div className="np-transport">

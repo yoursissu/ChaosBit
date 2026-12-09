@@ -15,7 +15,9 @@
     "@capacitor/browser": "^9.0.2",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
+    "@capacitor/filesystem": "^9.0.0",
     "@capacitor/splash-screen": "^9.0.2",
+    "@capawesome-team/capacitor-file-opener": "^8.1.1",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

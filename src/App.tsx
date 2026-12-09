@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Search, UserRound } from "lucide-react";
 import { useApp } from "./state/store";
 import { NotificationsProvider } from "./state/notifications";
+import { UpdateProvider } from "./state/update";
 import { Starfield } from "./components/Starfield";
 import { MobileNav, Sidebar } from "./components/Sidebar";
 import { PlayerBar } from "./components/PlayerBar";
@@ -22,6 +23,8 @@ import { YouTubeView } from "./views/YouTubeView";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
 import { NotificationsView } from "./views/NotificationsView";
+import { UpdatePopup } from "./components/UpdatePopup";
+import { ScrollMiniPlayer } from "./components/ScrollMiniPlayer";
 
 const TITLES: Record<string, string> = {
   home: "Listen Now",
@@ -43,14 +46,15 @@ const TITLES: Record<string, string> = {
 function TopBar() {
   const { view, navDepth, goBack, navigate, account } = useApp();
   const [term, setTerm] = useState("");
-  const [menuOpen, setMenuOpen] = useState(view.type === "home");
+  // Always closed on launch. Only the header controls below ever open it.
+  const [menuOpen, setMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const viewKey = `${view.type}-${view.id ?? view.query ?? ""}`;
   const lastViewKey = useRef(viewKey);
 
   useEffect(() => setTerm(""), [view.type, view.id]);
 
-  // a new screen closes the menu; the home screen opens with it showing
+  // A new screen closes the menu. Nothing else opens it.
   useEffect(() => {
     if (lastViewKey.current === viewKey) return;
     lastViewKey.current = viewKey;
@@ -168,6 +172,7 @@ export default function App() {
 
   return (
     <NotificationsProvider>
+    <UpdateProvider>
     <div
       className="app"
       onDragOver={(e) => {
@@ -196,9 +201,11 @@ export default function App() {
 
       <PlayerBar />
       <MobileNav />
+      <ScrollMiniPlayer />
       <NowPlaying />
       <QueuePanel />
       <Equalizer />
+      <UpdatePopup />
 
       <div className="toasts">
         {toasts.map((t) => (
@@ -208,6 +215,7 @@ export default function App() {
         ))}
       </div>
     </div>
+    </UpdateProvider>
     </NotificationsProvider>
   );
 }

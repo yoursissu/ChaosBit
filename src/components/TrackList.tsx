@@ -108,6 +108,14 @@ export function TrackList({
             {showAlbum && <span className="col-album">{track.album}</span>}
             <span className="col-actions">
               <button
+                className={`icon-btn ${offline ? "on" : ""}`}
+                onClick={() => void (offline ? removeDownload(track.id) : downloadTrack(track))}
+                aria-label={offline ? `Remove download of ${track.title}` : `Download ${track.title}`}
+                title={offline ? "Downloaded — tap to remove" : "Download for offline play"}
+              >
+                {offline ? <CloudDownload size={16} /> : <Download size={16} />}
+              </button>
+              <button
                 className={`icon-btn ${liked ? "liked" : ""}`}
                 onClick={() => toggleLike(track)}
                 aria-label={liked ? "Unlike" : "Like"}

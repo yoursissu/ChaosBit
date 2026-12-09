@@ -89,32 +89,36 @@ async function getJson(url: string): Promise<ItunesResponse> {
  * 3166-1 alpha-2), which is how regional catalogs and licensing availability
  * are respected — a track that is not sold in that storefront is not returned.
  */
-export async function searchTracks(term: string, limit = 30, country?: string): Promise<Track[]> {
+export async function searchTracks(term: string, limit = 30, country?: string, lang?: string): Promise<Track[]> {
   const q = term.trim();
   if (!q) return [];
   const storefront = country && /^[A-Za-z]{2}$/.test(country) ? country.toUpperCase() : undefined;
-  const key = `song:${q}:${limit}:${artworkSize}:${storefront ?? "default"}`;
+  const language = lang && /^[A-Za-z]{2,3}$/.test(lang) ? lang.toLowerCase() : undefined;
+  const key = `song:${q}:${limit}:${artworkSize}:${storefront ?? "default"}:${language ?? "any"}`;
   const cached = cacheGet<Track[]>(key);
   if (cached) return cached;
   const store = storefront ? `&country=${storefront}` : "";
-  const url = `${ITUNES}/search?term=${encodeURIComponent(q)}&entity=song&limit=${limit}&media=music${store}`;
+  const langParam = language ? `&lang=${language}` : "";
+  const url = `${ITUNES}/search?term=${encodeURIComponent(q)}&entity=song&limit=${limit}&media=music${store}${langParam}`;
   const data = await getJson(url);
   const tracks = data.results.map(mapSong).filter((t): t is Track => !!t);
   cacheSet(key, tracks);
   return tracks;
 }
 
-export async function searchEverything(term: string): Promise<{
+export async function searchEverything(term: string, country?: string): Promise<{
   tracks: Track[];
   artists: ArtistRef[];
   albums: AlbumRef[];
 }> {
   const q = term.trim();
   if (!q) return { tracks: [], artists: [], albums: [] };
-  const key = `all:${q}:${artworkSize}`;
+  const storefront = country && /^[A-Za-z]{2}$/.test(country) ? country.toUpperCase() : undefined;
+  const key = `all:${q}:${artworkSize}:${storefront ?? "default"}`;
   const cached = cacheGet<{ tracks: Track[]; artists: ArtistRef[]; albums: AlbumRef[] }>(key);
   if (cached) return cached;
-  const url = `${ITUNES}/search?term=${encodeURIComponent(q)}&media=music&limit=40`;
+  const store = storefront ? `&country=${storefront}` : "";
+  const url = `${ITUNES}/search?term=${encodeURIComponent(q)}&media=music&limit=40${store}`;
   const data = await getJson(url);
   const tracks: Track[] = [];
   const artists = new Map<string, ArtistRef>();
@@ -188,6 +192,62 @@ export const GENRE_ROWS: GenreRow[] = [
   { id: "lofi", title: "Deep Space Lofi", subtitle: "For floating, not landing", terms: ["lofi beats", "chillhop"] },
   { id: "jazz", title: "Cosmic Jazz", subtitle: "Improvisation at light speed", terms: ["jazz", "nu jazz"] },
 ];
+
+export interface TopArtist {
+  id: string;
+  name: string;
+  artwork: string;
+  /** Only set when the catalog returns a listener count. */
+  subscribers?: number;
+}
+
+/** Kept for the session so switching screens does not refetch the list. */
+let topArtistsSession: TopArtist[] | null = null;
+let topArtistsSessionKey = "";
+
+/**
+ * Top artists.
+ *
+ * The catalog has no top-artists endpoint, so the list is built from the
+ * artists behind the chart rows it already returns: the rows are counted per
+ * artist and the most frequent names win. Nothing is hardcoded.
+ */
+export async function loadTopArtists(limit = 10, country?: string): Promise<TopArtist[]> {
+  const sessionKey = `${country ?? "default"}:${limit}`;
+  if (topArtistsSession && topArtistsSessionKey === sessionKey && topArtistsSession.length) {
+    return topArtistsSession.slice(0, limit);
+  }
+  const rows = await Promise.allSettled([
+    searchTracks("top hits", 30, country).then((t) => t),
+    searchTracks(GENRE_ROWS[0].terms[0], 24, country).then((t) => t),
+  ]);
+  const tally = new Map<string, { artist: TopArtist; score: number }>();
+  for (const row of rows) {
+    if (row.status !== "fulfilled") continue;
+    for (const track of row.value) {
+      if (!track.artistId || !track.artist) continue;
+      const seen = tally.get(track.artistId);
+      if (seen) {
+        seen.score += 1;
+        if (!seen.artist.artwork && track.artwork) seen.artist.artwork = track.artwork;
+      } else {
+        tally.set(track.artistId, {
+          artist: { id: track.artistId, name: track.artist, artwork: track.artwork },
+          score: 1,
+        });
+      }
+    }
+  }
+  const list = [...tally.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((entry) => entry.artist);
+  if (list.length) {
+    topArtistsSession = list;
+    topArtistsSessionKey = sessionKey;
+  }
+  return list;
+}
 
 export interface CollectionRef {
   id: string;

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Bell, Search as SearchIcon, Clock } from "lucide-react";
 import { useApp } from "../state/store";
 import { useNotifications } from "../state/notifications";
+import { useUpdate } from "../state/update";
+import { PinnedUpdateCard } from "../components/PinnedUpdateCard";
 
 type Filter = "all" | "unread" | "new" | "catalogue";
 
@@ -23,6 +25,7 @@ interface Item {
 export function NotificationsView() {
   const { navigate, goBack, navDepth } = useApp();
   const { releases, versions, markReleaseSeen, markVersionSeen, markAllRead, unread } = useNotifications();
+  const { check } = useUpdate();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(20);
@@ -76,6 +79,11 @@ export function NotificationsView() {
   useEffect(() => {
     setVisible(20);
   }, [filter, query]);
+
+  // Opening the What's New filter re-reads the update state (cached for a day).
+  useEffect(() => {
+    if (filter === "new") void check();
+  }, [filter, check]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -133,6 +141,7 @@ export function NotificationsView() {
         </div>
 
         <div className="notif-page-list">
+          {filter === "new" && <PinnedUpdateCard />}
           {shown.length === 0 ? (
             <div className="notif-page-empty">
               <Bell size={32} />

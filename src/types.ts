@@ -20,6 +20,8 @@ export interface Track {
   artwork: string;
   duration: number;
   src: string;
+  /** Full-length stream resolved through Piped; absent until the first play. */
+  streamUrl?: string;
   youtubeId?: string;
   genre?: string;
   year?: string;
@@ -66,6 +68,8 @@ export interface Settings {
   sleepTimer: number | null;
   sleepMode: "minutes" | "track";
   navGlass: number;
+  /** Add similar songs when the queue runs out. */
+  autoPlay: boolean;
 }
 
 export interface AlbumRef {

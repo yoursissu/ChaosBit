@@ -1,5 +1,17 @@
+import { readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+// The app version shown by the in-app updater on the web build. The Android
+// build reports its own versionName through App.getInfo() instead.
+const appVersion = (() => {
+  try {
+    const raw = readFileSync(new URL("./package.json", import.meta.url), "utf8");
+    return String((JSON.parse(raw) as { version?: string }).version ?? "0.0.0");
+  } catch {
+    return "0.0.0";
+  }
+})();
 
 // The preview hostname is supplied per-process (it changes between VM restores),
 // so it is read from the environment instead of being committed to this file.
@@ -153,6 +165,7 @@ function geoEndpoint(): Plugin {
 export default defineConfig({
   plugins: [react(), geoEndpoint()],
   define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
     "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(supabaseUrl),
     "import.meta.env.VITE_SUPABASE_ANON_KEY": JSON.stringify(supabaseAnonKey),
   },

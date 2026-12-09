@@ -19,22 +19,10 @@ import {
   type CollectionRef,
   type VideoRef,
 } from "../lib/api";
-import type { ArtistRef, Track } from "../types";
+import type { AlbumRef, ArtistRef, Track } from "../types";
 import { useApp } from "../state/store";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
-
-function SkeletonCard() {
-  return (
-    <div className="card">
-      <div className="card-art" style={{ background: "rgba(255,255,255,0.06)" }} />
-      <div className="card-meta">
-        <div style={{ height: 12, width: "70%", background: "rgba(255,255,255,0.08)", borderRadius: 6 }} />
-        <div style={{ height: 10, width: "50%", background: "rgba(255,255,255,0.05)", borderRadius: 6, marginTop: 6 }} />
-      </div>
-    </div>
-  );
-}
 
 function VideoCard({ video, artist }: { video: VideoRef; artist: string }) {
   return (
@@ -65,7 +53,7 @@ function VideoCard({ video, artist }: { video: VideoRef; artist: string }) {
 }
 
 export function ArtistView({ id, query, title }: { id?: string; query?: string; title?: string }) {
-  const { navigate, goBack, playTracks, account, artistPlays, playlists: userPlaylists } = useApp();
+  const { navigate, goBack, playTracks, account, artistPlays, playlists: userPlaylists, isFollowing, toggleFollow: followArtist, toast } = useApp();
   const name = title ?? query ?? "Artist";
 
   const [artistId, setArtistId] = useState<string | undefined>(id);
@@ -77,15 +65,9 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
   const [videos, setVideos] = useState<VideoRef[]>([]);
   const [live, setLive] = useState<VideoRef[]>([]);
   const [similar, setSimilar] = useState<ArtistRef[]>([]);
-  const [followed, setFollowed] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem("chaosbit:followed-artists");
-      const list = raw ? (JSON.parse(raw) as string[]) : [];
-      return list.includes(id ?? name);
-    } catch {
-      return false;
-    }
-  });
+  const [featured, setFeatured] = useState<AlbumRef[]>([]);
+  const followKey = id ?? name;
+  const followed = isFollowing(followKey);
   const [bioExpanded, setBioExpanded] = useState(false);
 
   useEffect(() => {
@@ -131,6 +113,10 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
         setLive(liveVideos);
         const others = (searchRes.artists ?? []).filter((a) => a.name.toLowerCase() !== name.toLowerCase()).slice(0, 8);
         setSimilar(others);
+        const appearsOn = (searchRes.albums ?? [])
+          .filter((a) => a.artist && a.artist.toLowerCase() !== name.toLowerCase())
+          .slice(0, 10);
+        setFeatured(appearsOn);
       } catch {
         if (!cancelled) setTopSongs([]);
       } finally {
@@ -157,17 +143,10 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
 
   const heroArt = topSongs[0]?.artwork || albums[0]?.artwork || singles[0]?.artwork || "";
 
-  const toggleFollow = () => {
-    try {
-      const raw = localStorage.getItem("chaosbit:followed-artists");
-      const list = raw ? (JSON.parse(raw) as string[]) : [];
-      const key = artistId ?? name;
-      const next = followed ? list.filter((x) => x !== key) : [...list, key];
-      localStorage.setItem("chaosbit:followed-artists", JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
-    setFollowed((f) => !f);
+  const onFollow = () => {
+    const key = artistId ?? followKey;
+    followArtist(key);
+    toast(followed ? `Unfollowed ${name}` : `Following ${name}`);
   };
 
   const shufflePlay = () => {
@@ -222,7 +201,22 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
             zIndex: 2,
           }}
         >
-          <button aria-label="Share" style={{ color: "#fff", display: "grid", placeItems: "center" }}>
+          <button
+            aria-label="Share this artist"
+            onClick={async () => {
+              const text = `${name} on ChaosBit`;
+              try {
+                if (navigator.share) await navigator.share({ text });
+                else {
+                  await navigator.clipboard.writeText(text);
+                  toast("Copied to clipboard");
+                }
+              } catch {
+                toast("Could not share this artist");
+              }
+            }}
+            style={{ color: "#fff", display: "grid", placeItems: "center" }}
+          >
             <Share2 size={16} />
           </button>
           <div
@@ -249,8 +243,27 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
           <h1 style={{ fontSize: "clamp(48px, 12vw, 96px)", fontWeight: 900, letterSpacing: "-0.04em", margin: 0, lineHeight: 1 }}>
             {name}
           </h1>
+          {followed && (
+            <span
+              style={{
+                display: "inline-block",
+                marginTop: 10,
+                padding: "4px 12px",
+                borderRadius: 999,
+                background: "rgba(255,77,109,0.18)",
+                border: "1px solid rgba(255,77,109,0.55)",
+                color: "#FF4D6D",
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: "0.08em",
+                textTransform: "uppercase",
+              }}
+            >
+              Following
+            </span>
+          )}
         </div>
-        <div style={{ position: "absolute", left: 0, right: 0, bottom: 24, display: "flex", justifyContent: "center", gap: 20, zIndex: 2 }}>
+        <div style={{ position: "absolute", left: 0, right: 0, bottom: 24, display: "flex", justifyContent: "center", alignItems: "center", gap: 20, zIndex: 2 }}>
           <button
             onClick={shufflePlay}
             aria-label="Shuffle"
@@ -285,21 +298,24 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
             <Play size={28} fill="currentColor" />
           </button>
           <button
-            onClick={toggleFollow}
-            aria-label="Favourite"
+            onClick={onFollow}
+            aria-label={followed ? "Following" : "Follow"}
+            title={followed ? "Following" : "Follow"}
             style={{
               width: 52,
               height: 52,
               borderRadius: "50%",
-              border: "2px solid rgba(255,255,255,0.4)",
+              border: followed ? "2px solid #FF4D6D" : "2px solid rgba(255,255,255,0.4)",
               background: followed ? "#FF4D6D" : "rgba(0,0,0,0.35)",
               color: "#fff",
               display: "grid",
               placeItems: "center",
+              gap: 0,
             }}
           >
             <Star size={20} fill={followed ? "currentColor" : "none"} />
           </button>
+
         </div>
       </div>
 
@@ -331,8 +347,11 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
               <div style={{ fontSize: 12, color: "#9CA3AF", marginTop: 2 }}>Recent {recentRelease.type}</div>
             </div>
             <button
-              onClick={(e) => e.stopPropagation()}
-              aria-label="Add to library"
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate({ type: "album", id: recentRelease.id, title: recentRelease.name });
+              }}
+              aria-label={`Open ${recentRelease.name}`}
               style={{
                 width: 40,
                 height: 40,
@@ -349,20 +368,24 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
           </button>
         )}
 
-        <Section title="Top songs">
-          {loading ? (
-            <div className="empty-state"><Loader size={16} className="spin" /> Loading…</div>
-          ) : topSongs.length ? (
-            <TrackList tracks={topSongs} label={name} compact emptyMessage="No top songs yet." />
-          ) : (
-            <div className="empty-state">No top songs yet.</div>
-          )}
-        </Section>
+        {loading && (
+          <Section title="Loading this artist">
+            <div className="empty-state"><Loader size={16} className="spin" /> Fetching songs, albums and videos…</div>
+          </Section>
+        )}
 
-        <Section title="Albums" action={<button className="pill-btn ghost">Show all</button>}>
-          {loading ? (
-            <Shelf>{[0, 1, 2, 3].map((i) => <SkeletonCard key={i} />)}</Shelf>
-          ) : albums.length ? (
+        {!loading && !topSongs.length && (
+          <div className="empty-state">Couldn't load this artist right now.</div>
+        )}
+
+        {topSongs.length > 0 && (
+          <Section title="Top songs">
+            <TrackList tracks={topSongs} label={name} compact emptyMessage="No top songs yet." />
+          </Section>
+        )}
+
+        {albums.length > 0 && (
+          <Section title="Albums">
             <Shelf>
               {albums.map((al) => (
                 <ArtworkCard
@@ -374,15 +397,11 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
                 />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No albums yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
-        <Section title="Singles & EPs" action={<button className="pill-btn ghost">Show all</button>}>
-          {loading ? (
-            <Shelf>{[0, 1, 2, 3].map((i) => <SkeletonCard key={i} />)}</Shelf>
-          ) : singles.length ? (
+        {singles.length > 0 && (
+          <Section title="Singles & EPs">
             <Shelf>
               {singles.map((s) => (
                 <ArtworkCard
@@ -394,45 +413,47 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
                 />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No singles yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
-        <Section title="Videos" action={<button className="pill-btn ghost">Show all</button>}>
-          {loading ? (
-            <Shelf>{[0, 1, 2].map((i) => <SkeletonCard key={i} />)}</Shelf>
-          ) : videos.length ? (
+        {videos.length > 0 && (
+          <Section title="Videos">
             <Shelf>
               {videos.map((v) => (
                 <VideoCard key={v.id} video={v} artist={name} />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No videos yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
-        <Section title="Live performances" action={<button className="pill-btn ghost">Show all</button>}>
-          {loading ? (
-            <Shelf>{[0, 1, 2].map((i) => <SkeletonCard key={i} />)}</Shelf>
-          ) : live.length ? (
+        {live.length > 0 && (
+          <Section title="Live performances">
             <Shelf>
               {live.map((v) => (
                 <VideoCard key={v.id} video={v} artist={name} />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No live performances yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
-        <Section title="Featured on" action={<button className="pill-btn ghost">Show all</button>}>
-          <div className="empty-state">No features yet.</div>
-        </Section>
+        {featured.length > 0 && (
+          <Section title="Featured on">
+            <Shelf>
+              {featured.map((al) => (
+                <ArtworkCard
+                  key={al.id}
+                  title={al.name}
+                  subtitle={al.artist}
+                  artwork={al.artwork}
+                  onOpen={() => navigate({ type: "album", id: al.id, title: al.name })}
+                />
+              ))}
+            </Shelf>
+          </Section>
+        )}
 
-        <Section title={`Playlists by ${name}`} action={<button className="pill-btn ghost">Show all</button>}>
-          {artistPlaylists.length ? (
+        {artistPlaylists.length > 0 && (
+          <Section title={`Your playlists with ${name}`}>
             <Shelf>
               {artistPlaylists.map((pl) => (
                 <ArtworkCard
@@ -444,13 +465,11 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
                 />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No playlists yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
-        <Section title="Fans might also like" action={<button className="pill-btn ghost">Show all</button>}>
-          {similar.length ? (
+        {similar.length > 0 && (
+          <Section title="Fans might also like">
             <Shelf>
               {similar.map((a) => (
                 <ArtworkCard
@@ -463,10 +482,8 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
                 />
               ))}
             </Shelf>
-          ) : (
-            <div className="empty-state">No similar artists yet.</div>
-          )}
-        </Section>
+          </Section>
+        )}
 
         <Section title="About the artist">
           <p
@@ -479,40 +496,34 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
               overflow: "hidden",
             }}
           >
-            {genre ? `${name} — ${genre}. ` : ""}No additional bio available yet.
+            {genre
+              ? `${name} plays ${genre}. `
+              : ""}
+            {topSongs.length
+              ? `Top songs, ${albums.length} album${albums.length === 1 ? "" : "s"} and ${singles.length} single${singles.length === 1 ? "" : "s"} come from the catalog. `
+              : ""}
+            The catalog does not publish a written biography or listener counts for this artist.
           </p>
           <button className="pill-btn ghost" onClick={() => setBioExpanded((b) => !b)}>
             {bioExpanded ? "Less" : "More"}
           </button>
           <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 12px",
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.2)",
-                color: "#fff",
-                fontSize: 13,
-              }}
-            >
-              <UserRound size={14} /> {plays} plays
-            </span>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 12px",
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.2)",
-                color: "#fff",
-                fontSize: 13,
-              }}
-            >
-              ~ {plays} monthly listeners
-            </span>
+            {plays > 0 && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "6px 12px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.2)",
+                  color: "#fff",
+                  fontSize: 13,
+                }}
+              >
+                <UserRound size={14} /> {plays} play{plays === 1 ? "" : "s"} on this device
+              </span>
+            )}
           </div>
         </Section>
       </div>

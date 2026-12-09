@@ -1,16 +1,33 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Clock, Music2, X } from "lucide-react";
+import { Bell, Clock, Download, Music2, RefreshCw, X } from "lucide-react";
 import { useNotifications } from "../state/notifications";
 import { useApp } from "../state/store";
+import { ReleaseNotes } from "./ReleaseNotes";
+import { PinnedUpdateCard } from "./PinnedUpdateCard";
+import { useUpdate } from "../state/update";
+import { installApk } from "../lib/updates";
 
 export function Notifications() {
   const [open, setOpen] = useState(false);
-  const { releases, versions, markReleaseSeen, markVersionSeen, markAllRead, unread, loading } = useNotifications();
+  const {
+    releases,
+    versions,
+    catalogueStatus,
+    refreshCatalogue,
+    markReleaseSeen,
+    markVersionSeen,
+    markAllRead,
+    unread,
+    loading,
+  } = useNotifications();
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [progress, setProgress] = useState(0);
   const [tab, setTab] = useState<"new" | "catalogue">("new");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const { navigate, playTracks } = useApp();
+  const { navigate, playTracks, toast } = useApp();
+  const { check } = useUpdate();
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -23,13 +40,35 @@ export function Notifications() {
   }, []);
 
   useEffect(() => {
-    if (open && panelRef.current) {
-      panelRef.current.focus();
-    }
-  }, [open]);
+    if (!open) return;
+    panelRef.current?.focus();
+    // The Catalogue refreshes when it is opened (at most once per six hours).
+    if (tab === "catalogue") void refreshCatalogue();
+    // What's New asks for a newer app version (at most once a day, never blocking).
+    if (tab === "new") void check();
+  }, [open, tab, refreshCatalogue, check]);
 
   const markAll = () => {
     markAllRead();
+  };
+
+  const download = async (version: string, apkUrl: string | null | undefined, apkName: string, pageUrl?: string) => {
+    if (downloading) return;
+    if (!apkUrl) {
+      if (pageUrl) window.open(pageUrl, "_blank", "noopener,noreferrer");
+      else toast("This version has no download link");
+      return;
+    }
+    setDownloading(version);
+    setProgress(0);
+    try {
+      await installApk(apkUrl, apkName || `ChaosBit-${version}.apk`, setProgress);
+    } catch {
+      toast("Download failed, please try again");
+    } finally {
+      setDownloading(null);
+      setProgress(0);
+    }
   };
 
 
@@ -85,13 +124,19 @@ export function Notifications() {
               role="tab"
               aria-selected={tab === "catalogue"}
               className={`notif-tab ${tab === "catalogue" ? "active" : ""}`}
-              onClick={() => setTab("catalogue")}
+              onClick={() => { setTab("catalogue"); void refreshCatalogue(); }}
             >
               Catalogue
               <span className="tab-pill violet">v2.1</span>
             </button>
             <span className={`tab-underline ${tab}`} />
           </div>
+
+          {tab === "new" && (
+            <div className="notif-pinned">
+              <PinnedUpdateCard />
+            </div>
+          )}
 
           <div className="notif-body notif-tab-body" role="tabpanel">
             {tab === "new" ? (
@@ -145,31 +190,84 @@ export function Notifications() {
               </div>
             ) : (
               <div className="tab-content">
-                <div className="timeline">
-                  {versions.map((v) => {
-                    const isOpen = expanded.has(v.version);
-                    return (
-                    <div key={v.version} className={`timeline-entry ${v.isLatest ? "latest" : ""} ${v.isUpcoming ? "upcoming" : ""}`}>
-                      <div className="icon-tile violet" aria-hidden="true">
-                        <Clock size={18} />
-                      </div>
-                      <div className="timeline-card" onClick={() => { setExpanded((prev) => { const n = new Set(prev); if (n.has(v.version)) n.delete(v.version); else n.add(v.version); return n; }); markVersionSeen(v.version); }} role="button" tabIndex={0}>
-                        <div className="timeline-row">
-                          <div className="timeline-badge">{v.version}</div>
-                          {v.isLatest && <span className="latest-pill">LATEST</span>}
+                {catalogueStatus === "error" && versions.length === 0 ? (
+                  <div className="notif-empty">
+                    <p>Couldn't load versions — check your connection and try again</p>
+                    <button className="pill-btn" onClick={() => void refreshCatalogue(true)}>
+                      <RefreshCw size={14} /> Retry
+                    </button>
+                  </div>
+                ) : (
+                  <div className="timeline">
+                    {versions.map((v) => {
+                      const isOpen = expanded.has(v.version);
+                      const preview = v.notes
+                        ? v.notes
+                            .split(/\r?\n/)
+                            .map((line) => line.replace(/^[\s*#>\-–•]+/, "").replace(/\*\*/g, "").trim())
+                            .filter(Boolean)
+                            .slice(0, 2)
+                        : v.changes.slice(0, 2);
+                      return (
+                        <div key={v.version} className={`timeline-entry ${v.isLatest ? "latest" : ""} ${v.isUpcoming ? "upcoming" : ""}`}>
+                          <div className="icon-tile violet" aria-hidden="true">
+                            <Clock size={18} />
+                          </div>
+                          <div
+                            className="timeline-card"
+                            onClick={() => {
+                              setExpanded((prev) => {
+                                const n = new Set(prev);
+                                if (n.has(v.version)) n.delete(v.version);
+                                else n.add(v.version);
+                                return n;
+                              });
+                              markVersionSeen(v.version);
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            aria-expanded={isOpen}
+                          >
+                            <div className="timeline-row">
+                              <div className="timeline-badge">{v.version}</div>
+                              {v.isLatest && <span className="latest-pill">LATEST</span>}
+                            </div>
+                            <div className="timeline-date">{v.date}</div>
+                            <div className="timeline-title">{v.title}</div>
+                            {isOpen ? (
+                              v.notes ? (
+                                <div className="timeline-full">
+                                  <ReleaseNotes text={v.notes} />
+                                  <div className="timeline-actions">
+                                    <button
+                                      className="timeline-download"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void download(v.version, v.apkUrl, v.apkUrl ? `ChaosBit-${v.version}.apk` : "", v.pageUrl);
+                                      }}
+                                      disabled={Boolean(downloading)}
+                                    >
+                                      <Download size={14} />
+                                      {downloading === v.version ? `${progress}%` : v.apkUrl ? "Download APK" : "Open on GitHub"}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <ul className="timeline-changes">
+                                  {v.changes.map((c) => <li key={c}>{c}</li>)}
+                                </ul>
+                              )
+                            ) : (
+                              preview.length > 0 && (
+                                <p className="timeline-preview">{preview.join(" · ")}</p>
+                              )
+                            )}
+                          </div>
                         </div>
-                        <div className="timeline-date">{v.date}</div>
-                        <div className="timeline-title">{v.title}</div>
-                        {isOpen && (
-                          <ul className="timeline-changes">
-                            {v.changes.map((c) => <li key={c}>{c}</li>)}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

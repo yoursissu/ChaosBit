@@ -1,9 +1,121 @@
-import { useRef, useState } from "react";
-import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2, Sparkles, Shuffle, Wand2 } from "lucide-react";
+import type { Track } from "../types";
 import { useApp } from "../state/store";
-import { ArtworkCard, Section } from "../components/Cards";
+import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
-import { formatLongTime } from "../lib/utils";
+import { formatLongTime, shuffleArray } from "../lib/utils";
+import { curatedMix, quickPicks } from "../lib/recommend";
+
+/** Curated Mix + Quick Picks, both built from real likes and listening history. */
+function MadeForYou() {
+  const { liked, history, playTracks } = useApp();
+  const [mix, setMix] = useState<Track[] | null>(null);
+  const [picks, setPicks] = useState<Track[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    Promise.allSettled([curatedMix(liked, history), quickPicks(liked, history)]).then(([mixResult, picksResult]) => {
+      if (cancelled) return;
+      if (mixResult.status === "rejected" && picksResult.status === "rejected") {
+        setFailed(true);
+        setMix([]);
+        setPicks([]);
+        return;
+      }
+      setMix(mixResult.status === "fulfilled" ? mixResult.value : []);
+      setPicks(picksResult.status === "fulfilled" ? picksResult.value : []);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liked, history]);
+
+  const loading = mix === null || picks === null;
+
+  return (
+    <section className="section made-for-you">
+      <header className="section-head">
+        <div>
+          <h2>Made for you</h2>
+          <p className="section-sub">Built from your likes and listening history</p>
+        </div>
+      </header>
+
+      {loading ? (
+        <Shelf>
+          {[0, 1, 2].map((i) => (
+            <div className="card" key={`mf-${i}`} aria-hidden="true">
+              <div className="card-art skeleton" />
+              <div className="card-meta">
+                <div className="skeleton skeleton-line" />
+              </div>
+            </div>
+          ))}
+        </Shelf>
+      ) : failed ? (
+        <div className="empty-state">Couldn't load this right now.</div>
+      ) : !mix?.length && !picks?.length ? (
+        <div className="empty-state">Like a song or play something, and a mix appears here.</div>
+      ) : (
+        <>
+          {mix && mix.length > 0 && (
+            <Shelf>
+              <div className="card curated-mix">
+                <button
+                  className="card-art"
+                  onClick={() => playTracks(mix, 0, "Curated Mix")}
+                  aria-label="Play Curated Mix"
+                >
+                  <span className="mix-face">
+                    <Wand2 size={26} />
+                  </span>
+                  <span className="card-play">
+                    <Play size={20} fill="currentColor" />
+                  </span>
+                </button>
+                <div className="card-meta">
+                  <button className="card-title" onClick={() => playTracks(mix, 0, "Curated Mix")}>Curated Mix</button>
+                  <span className="card-sub static">{mix.length} tracks · today</span>
+                </div>
+              </div>
+              <div className="card">
+                <button
+                  className="card-art"
+                  onClick={() => playTracks(shuffleArray(mix), 0, "Curated Mix")}
+                  aria-label="Shuffle Curated Mix"
+                >
+                  <span className="mix-face alt">
+                    <Shuffle size={26} />
+                  </span>
+                  <span className="card-play">
+                    <Play size={20} fill="currentColor" />
+                  </span>
+                </button>
+                <div className="card-meta">
+                  <button className="card-title" onClick={() => playTracks(shuffleArray(mix), 0, "Curated Mix")}>Shuffle Mix</button>
+                  <span className="card-sub static">Same songs, new order</span>
+                </div>
+              </div>
+            </Shelf>
+          )}
+
+          {picks && picks.length > 0 && (
+            <div className="quick-picks">
+              <div className="quick-picks-head">
+                <Sparkles size={15} />
+                <span>Quick Picks</span>
+              </div>
+              <TrackList tracks={picks} label="Quick Picks" compact showAlbum={false} />
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 export function LibraryView() {
   const { view, playlists, liked, history, localTracks, navigate, createPlaylist, importFiles, playTracks } = useApp();
@@ -19,6 +131,8 @@ export function LibraryView() {
         <h1>Your library</h1>
         <p>Everything you've liked, queued, saved and imported — stored on this device.</p>
       </header>
+
+      <MadeForYou />
 
       <div className="tabs">
         <button className={tab === "playlists" ? "active" : ""} onClick={() => setTab("playlists")}>
@@ -151,6 +265,7 @@ export function LibraryView() {
 
 export function LikedView() {
   const { liked, playTracks } = useApp();
+  const shufflePlay = () => playTracks(shuffleArray(liked), 0, "Liked Songs");
   return (
     <div className="view">
       <header className="page-header">
@@ -162,9 +277,14 @@ export function LikedView() {
           <h1>Liked Songs</h1>
           <p className="page-sub">{liked.length} tracks · {formatLongTime(liked.reduce((s, t) => s + t.duration, 0))}</p>
           {liked.length > 0 && (
-            <button className="pill-btn accent" onClick={() => playTracks(liked, 0, "Liked Songs")}>
-              <Play size={15} fill="currentColor" /> Play
-            </button>
+            <div className="page-actions">
+              <button className="pill-btn accent" onClick={() => playTracks(liked, 0, "Liked Songs")}>
+                <Play size={15} fill="currentColor" /> Play
+              </button>
+              <button className="pill-btn" onClick={shufflePlay}>
+                <Shuffle size={15} /> Shuffle
+              </button>
+            </div>
           )}
         </div>
       </header>

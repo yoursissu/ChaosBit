@@ -8,13 +8,11 @@ import {
   Music,
   ChevronRight,
   Volume2,
-  MessageCircle,
   ListMusic,
   Cast,
   MoreHorizontal,
   X,
   Share2,
-  ThumbsDown,
   Plus,
   Radio,
   Download,
@@ -23,13 +21,21 @@ import {
   Info,
   Timer,
   SlidersHorizontal,
-  FileText,
+  Trash2,
+  Minus,
 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
-import { fetchLyrics, activeLyricIndex } from "../lib/lyrics";
+import { fetchLyrics, activeLyricIndex, offsetLines, type LyricsResult } from "../lib/lyrics";
 import { formatTime } from "../lib/utils";
-import type { LyricLine } from "../types";
 import { AudioPipeline } from "./AudioPipeline";
+import { OutputSheet } from "./OutputSheet";
+
+const NO_LYRICS = "Lyrics not available for this song";
+
+function formatOffset(value: number): string {
+  if (!value) return "0.0 s";
+  return `${value > 0 ? "+" : "−"}${Math.abs(value).toFixed(1)} s`;
+}
 
 export function NowPlaying() {
   const {
@@ -46,29 +52,41 @@ export function NowPlaying() {
     isLiked,
     contextLabel,
     toast,
-    account,
     setQueueOpen,
     navigate,
+    playNext,
+    addToQueue,
+    downloads,
+    downloadTrack,
+    removeDownload,
+    sleepEndsAt,
+    sleepMode,
+    setSleepTimer,
+    lyricsOffsetFor,
+    setLyricsOffset,
   } = useApp();
   const snap = usePlayback();
-  const [lines, setLines] = useState<LyricLine[] | null>(null);
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsState, setLyricsState] = useState<"idle" | "loading" | "none">("idle");
   const [showLyrics, setShowLyrics] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
+  const [showSleep, setShowSleep] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [, setClock] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const touchStartY = useRef<number | null>(null);
 
   useEffect(() => {
     if (!currentTrack) return;
     let cancelled = false;
-    setLines(null);
+    setLyrics(null);
     setLyricsState("loading");
     fetchLyrics(currentTrack)
       .then((result) => {
         if (cancelled) return;
-        setLines(result);
+        setLyrics(result);
         setLyricsState(result ? "idle" : "none");
       })
       .catch(() => {
@@ -79,7 +97,24 @@ export function NowPlaying() {
     };
   }, [currentTrack?.id]);
 
-  const active = useMemo(() => (lines ? activeLyricIndex(lines, snap.time) : -1), [lines, snap.time]);
+  // Keep the sleep countdown ticking.
+  useEffect(() => {
+    if (!sleepEndsAt) return;
+    const id = window.setInterval(() => setClock((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [sleepEndsAt]);
+
+  const offset = currentTrack ? lyricsOffsetFor(currentTrack.id) : 0;
+  const synced = Boolean(lyrics?.synced);
+  const lines = useMemo(() => {
+    if (!lyrics) return null;
+    return synced ? offsetLines(lyrics.lines, offset) : lyrics.lines;
+  }, [lyrics, synced, offset]);
+
+  const active = useMemo(
+    () => (synced && lines ? activeLyricIndex(lines, snap.time) : -1),
+    [synced, lines, snap.time]
+  );
 
   useEffect(() => {
     const box = scroller.current;
@@ -95,28 +130,38 @@ export function NowPlaying() {
   if (!nowPlayingOpen || !currentTrack) return null;
 
   const duration = snap.duration || currentTrack.duration || 0;
-  const pct = duration ? (snap.time / duration) * 100 : 0;
+  const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = isLiked(currentTrack);
-  const previewLine =
-    active >= 0 && lines ? lines[active].text : lines && lines.length ? lines[0].text : "Lyrics unavailable";
+  const offline = !!downloads[currentTrack.id];
+  const highlight = lyrics?.highlight ?? null;
+
+  const previewLine = (() => {
+    if (lyricsState === "loading") return "Loading lyrics…";
+    if (lyricsState === "none" || !lines?.length) return NO_LYRICS;
+    if (!synced) return "Plain lyrics — tap to read";
+    if (active >= 0) return lines[active].text;
+    return lines[0].text;
+  })();
 
   const close = () => setNowPlayingOpen(false);
 
-  const moreItems = [
-    { icon: <Radio size={18} />, label: "Revert to original" },
-    { icon: <Play size={18} />, label: "Convert to video" },
-    { icon: <Plus size={18} />, label: "Add to playlist" },
-    { icon: <Radio size={18} />, label: "Start radio" },
-    { icon: <SkipForward size={18} />, label: "Play next" },
-    { icon: <ListMusic size={18} />, label: "Add to queue" },
-    { icon: <Download size={18} />, label: "Download" },
-    { icon: <Disc3 size={18} />, label: "Open album", sub: currentTrack.album },
-    { icon: <UserRound size={18} />, label: "Open artist", sub: currentTrack.artist },
-    { icon: <Info size={18} />, label: "Song Info" },
-    { icon: <Timer size={18} />, label: "Sleep timer" },
-    { icon: <SlidersHorizontal size={18} />, label: "Lyrics offset" },
-    { icon: <FileText size={18} />, label: "Copy log" },
-  ];
+  const sleepRemaining = sleepEndsAt ? Math.max(0, Math.round((sleepEndsAt - Date.now()) / 1000)) : null;
+  const sleepActive = Boolean(sleepEndsAt) || (sleepMode === "track" && !sleepEndsAt);
+
+  const share = async () => {
+    const text = `${currentTrack.title} — ${currentTrack.artist}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        toast("Copied to clipboard");
+      }
+    } catch {
+      toast("Could not share this track");
+    }
+    setShowMore(false);
+  };
 
   return (
     <div
@@ -126,8 +171,8 @@ export function NowPlaying() {
         const start = touchStartY.current;
         const end = e.changedTouches[0]?.clientY ?? null;
         if (start !== null && end !== null && end - start > 100) {
-          if (showLyrics || showMore || showOutput) {
-            setShowLyrics(false); setShowMore(false); setShowOutput(false);
+          if (showLyrics || showMore || showOutput || showSleep || showInfo) {
+            setShowLyrics(false); setShowMore(false); setShowOutput(false); setShowSleep(false); setShowInfo(false);
           } else {
             close();
           }
@@ -145,9 +190,6 @@ export function NowPlaying() {
       <div className="np-art-wrap">
         <div className="np-art">
           {currentTrack.artwork ? <img src={currentTrack.artwork} alt={`${currentTrack.album} artwork`} /> : <div className="art-fallback" />}
-          <button className="np-bestpart" type="button">
-            <Music size={14} /> Best Part
-          </button>
         </div>
       </div>
 
@@ -173,20 +215,33 @@ export function NowPlaying() {
       </button>
 
       <div className="np-progress">
-        <input
-          className="range progress"
-          type="range"
-          min={0}
-          max={duration || 1}
-          step={0.1}
-          value={Math.min(snap.time, duration || 1)}
-          onChange={(e) => seek(parseFloat(e.target.value))}
-          aria-label="Seek"
-          style={{ background: `linear-gradient(to right, #FF4D6D ${pct}%, rgba(255,255,255,0.18) ${pct}%)` }}
-        />
+        <div className="np-progress-bar">
+          <input
+            className="range progress"
+            type="range"
+            min={0}
+            max={duration || 1}
+            step={0.1}
+            value={Math.min(snap.time, duration || 1)}
+            onChange={(e) => seek(parseFloat(e.target.value))}
+            aria-label="Seek"
+            style={{ background: `linear-gradient(to right, #FF4D6D ${pct}%, rgba(255,255,255,0.18) ${pct}%)` }}
+          />
+          {highlight !== null && duration > 0 && (
+            <button
+              className="np-highlight"
+              style={{ left: `${Math.min(100, (highlight / duration) * 100)}%` }}
+              onClick={() => seek(highlight)}
+              aria-label={`Jump to Best Part at ${formatTime(highlight)}`}
+              title={`Best Part · ${formatTime(highlight)}`}
+            >
+              <span />
+            </button>
+          )}
+        </div>
         <div className="np-times">
           <span>{formatTime(snap.time)}</span>
-          <span>-{formatTime(Math.max(0, duration - snap.time))}</span>
+          <span>{formatTime(duration)}</span>
         </div>
       </div>
 
@@ -218,15 +273,29 @@ export function NowPlaying() {
         <Volume2 size={16} />
       </div>
 
+      {sleepActive && (
+        <div className="np-sleep-chip">
+          <Timer size={14} />
+          <span>
+            {sleepRemaining !== null
+              ? `Sleep timer · ${Math.floor(sleepRemaining / 60)}:${String(sleepRemaining % 60).padStart(2, "0")} left`
+              : "Sleep timer · ends after this song"}
+          </span>
+          <button onClick={() => setSleepTimer(null)} aria-label="Cancel sleep timer">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       <div className="np-bottombar">
-        <button className="np-bottom-btn" aria-label="Comments">
-          <MessageCircle size={20} />
+        <button className={`np-bottom-btn ${sleepActive ? "on" : ""}`} onClick={() => setShowSleep(true)} aria-label="Sleep timer">
+          <Timer size={20} />
         </button>
         <button className="np-device-pill" onClick={() => setShowOutput(true)}>
           <Cast size={16} />
-          <span>{account?.name ? `${account.name}'s Phone` : "This device"}</span>
+          <span>Audio output</span>
         </button>
-        <button className="np-bottom-btn" onClick={() => setQueueOpen(true)} aria-label="Queue">
+        <button className="np-bottom-btn" onClick={() => { setNowPlayingOpen(false); setQueueOpen(true); }} aria-label="Queue">
           <ListMusic size={20} />
         </button>
       </div>
@@ -239,19 +308,81 @@ export function NowPlaying() {
               <h3>Lyrics</h3>
               <button className="icon-btn" onClick={() => setShowLyrics(false)} aria-label="Close lyrics"><X size={18} /></button>
             </div>
+
+            {synced && (
+              <div className="np-offset">
+                <button
+                  className="np-offset-btn"
+                  onClick={() => currentTrack && setLyricsOffset(currentTrack.id, offset - 0.5)}
+                  disabled={offset <= -5}
+                  aria-label="Lyrics earlier"
+                >
+                  <Minus size={14} />
+                </button>
+                <span className="np-offset-value">{formatOffset(offset)}</span>
+                <button
+                  className="np-offset-btn"
+                  onClick={() => currentTrack && setLyricsOffset(currentTrack.id, offset + 0.5)}
+                  disabled={offset >= 5}
+                  aria-label="Lyrics later"
+                >
+                  <Plus size={14} />
+                </button>
+                <span className="np-offset-label">Lyrics offset</span>
+              </div>
+            )}
+
             <div className="np-sheet-body" ref={scroller}>
-              {lyricsState === "loading" && <div className="lyrics-note">Aligning lyrics…</div>}
-              {lyricsState === "none" && <div className="lyrics-note">No lyrics found for this track.</div>}
+              {lyricsState === "loading" && <div className="lyrics-note">Finding lyrics…</div>}
+              {lyricsState === "none" && <div className="lyrics-note">{NO_LYRICS}</div>}
+              {lines?.length && !synced ? <div className="lyrics-note plain">Plain lyrics · this song has no timing</div> : null}
               {lines?.map((line, i) => (
                 <p
                   key={`${line.time}-${i}`}
                   data-line={i}
-                  className={`lyric-line ${i === active ? "active" : ""} ${i < active ? "past" : ""}`}
-                  onClick={() => seek(line.time)}
+                  className={`lyric-line ${synced ? (i === active ? "active" : "") : "plain"} ${synced && i < active ? "past" : ""}`}
+                  onClick={() => synced && seek(line.time - offset)}
                 >
                   {line.text}
                 </p>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSleep && (
+        <div className="np-sheet" onClick={() => setShowSleep(false)}>
+          <div className="np-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="np-sheet-handle" />
+            <h3 className="np-sheet-title">Sleep timer</h3>
+            <div className="np-more-list">
+              {[15, 30, 45, 60].map((minutes) => (
+                <button
+                  key={minutes}
+                  className="np-more-row"
+                  onClick={() => { setSleepTimer(minutes); setShowSleep(false); }}
+                >
+                  <span className="np-more-icon"><Timer size={18} /></span>
+                  <span className="np-more-text"><span>In {minutes} minutes</span></span>
+                </button>
+              ))}
+              <button
+                className="np-more-row"
+                onClick={() => { setSleepTimer(0, "track"); setShowSleep(false); }}
+              >
+                <span className="np-more-icon"><Timer size={18} /></span>
+                <span className="np-more-text"><span>End of current song</span></span>
+              </button>
+              {sleepActive && (
+                <>
+                  <div className="popover-sep" />
+                  <button className="np-more-row" onClick={() => { setSleepTimer(null); setShowSleep(false); }}>
+                    <span className="np-more-icon"><X size={18} /></span>
+                    <span className="np-more-text"><span>Turn off sleep timer</span></span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -263,81 +394,82 @@ export function NowPlaying() {
             <div className="np-sheet-handle" />
             <div className="np-more-actions">
               <button className="np-more-action" onClick={() => { toggleLike(currentTrack); setShowMore(false); }}>
-                <Heart size={20} fill={liked ? "currentColor" : "none"} /> Like
+                <Heart size={20} fill={liked ? "currentColor" : "none"} /> {liked ? "Remove from Liked" : "Like"}
               </button>
-              <button className="np-more-action" onClick={() => { toast("Disliked"); setShowMore(false); }}>
-                <ThumbsDown size={20} /> Dislike
-              </button>
-              <button className="np-more-action" onClick={async () => { try { await navigator.clipboard.writeText(`${currentTrack.title} — ${currentTrack.artist}`); toast("Copied"); } catch { toast("Clipboard unavailable"); } setShowMore(false); }}>
+              <button className="np-more-action" onClick={() => void share()}>
                 <Share2 size={20} /> Share
               </button>
             </div>
             <div className="np-more-list">
-              {moreItems.map((item) => (
-                <button
-                  key={item.label}
-                  className="np-more-row"
-                  onClick={() => { toast(item.label); setShowMore(false); }}
-                >
-                  <span className="np-more-icon">{item.icon}</span>
-                  <span className="np-more-text">
-                    <span>{item.label}</span>
-                    {item.sub && <small>{item.sub}</small>}
-                  </span>
+              <button className="np-more-row" onClick={() => { playNext(currentTrack); setShowMore(false); }}>
+                <span className="np-more-icon"><SkipForward size={18} /></span>
+                <span className="np-more-text"><span>Play next</span></span>
+              </button>
+              <button className="np-more-row" onClick={() => { addToQueue(currentTrack); setShowMore(false); }}>
+                <span className="np-more-icon"><ListMusic size={18} /></span>
+                <span className="np-more-text"><span>Add to queue</span></span>
+              </button>
+              <button
+                className="np-more-row"
+                onClick={() => { void (offline ? removeDownload(currentTrack.id) : downloadTrack(currentTrack)); setShowMore(false); }}
+              >
+                <span className="np-more-icon">{offline ? <Trash2 size={18} /> : <Download size={18} />}</span>
+                <span className="np-more-text"><span>{offline ? "Remove download" : "Save offline"}</span></span>
+              </button>
+              <button className="np-more-row" onClick={() => { setShowMore(false); navigate({ type: "artist", title: currentTrack.artist, query: currentTrack.artist, id: currentTrack.artistId }); }}>
+                <span className="np-more-icon"><UserRound size={18} /></span>
+                <span className="np-more-text"><span>Open artist</span><small>{currentTrack.artist}</small></span>
+              </button>
+              {currentTrack.albumId && (
+                <button className="np-more-row" onClick={() => { setShowMore(false); navigate({ type: "album", id: currentTrack.albumId, title: currentTrack.album }); }}>
+                  <span className="np-more-icon"><Disc3 size={18} /></span>
+                  <span className="np-more-text"><span>Open album</span><small>{currentTrack.album}</small></span>
                 </button>
-              ))}
+              )}
+              <button className="np-more-row" onClick={() => { setShowMore(false); setShowInfo(true); }}>
+                <span className="np-more-icon"><Info size={18} /></span>
+                <span className="np-more-text"><span>Song info</span></span>
+              </button>
+              <button className="np-more-row" onClick={() => { setShowMore(false); setShowSleep(true); }}>
+                <span className="np-more-icon"><Timer size={18} /></span>
+                <span className="np-more-text"><span>Sleep timer</span></span>
+              </button>
+              <button className="np-more-row" onClick={() => { setShowMore(false); setShowLyrics(true); }}>
+                <span className="np-more-icon"><SlidersHorizontal size={18} /></span>
+                <span className="np-more-text"><span>Lyrics and offset</span><small>{formatOffset(offset)}</small></span>
+              </button>
+              <button className="np-more-row" onClick={() => { setShowMore(false); toast("Radio starts from the artist page"); navigate({ type: "artist", title: currentTrack.artist, query: currentTrack.artist, id: currentTrack.artistId }); }}>
+                <span className="np-more-icon"><Radio size={18} /></span>
+                <span className="np-more-text"><span>More from this artist</span></span>
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {showOutput && (
-        <div className="np-sheet" onClick={() => setShowOutput(false)}>
+      {showInfo && (
+        <div className="np-sheet" onClick={() => setShowInfo(false)}>
           <div className="np-sheet-card" onClick={(e) => e.stopPropagation()}>
             <div className="np-sheet-handle" />
-            <h3 className="np-sheet-title">Audio output</h3>
-            <div className="np-output-list">
-              <div className="np-output-card selected">
-                <div className="icon-tile pink"><Volume2 size={18} /></div>
-                <div className="np-output-text">
-                  <strong>{account?.name ? `${account.name}'s Phone` : "This device"}</strong>
-                  <span>Playing here</span>
-                </div>
-                <span className="np-check">✓</span>
-              </div>
-              <button className="np-output-card" onClick={() => toast("Cast not available in browser")}>
-                <div className="icon-tile violet"><Cast size={18} /></div>
-                <div className="np-output-text">
-                  <strong>Cast</strong>
-                  <span>Chromecast and Google Cast speakers</span>
-                </div>
-                <ChevronRight size={16} />
-              </button>
-              <div className="np-output-card np-volume-card">
-                <Volume2 size={16} />
-                <input
-                  className="range"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={settings.muted ? 0 : settings.volume}
-                  onChange={(e) => updateSettings({ volume: parseFloat(e.target.value), muted: false })}
-                  aria-label="Volume"
-                  style={{ background: `linear-gradient(to right, #FF4D6D ${(settings.muted ? 0 : settings.volume) * 100}%, rgba(255,255,255,0.18) ${(settings.muted ? 0 : settings.volume) * 100}%)` }}
-                />
-              </div>
-              <button className="np-output-card" onClick={() => setPipelineOpen(true)}>
-                <div className="icon-tile violet"><SlidersHorizontal size={18} /></div>
-                <div className="np-output-text">
-                  <strong>Audio Pipeline</strong>
-                  <span>16-bit PCM</span>
-                </div>
-                <ChevronRight size={16} />
-              </button>
-            </div>
+            <h3 className="np-sheet-title">Song info</h3>
+            <dl className="np-info-list">
+              <div><dt>Title</dt><dd>{currentTrack.title}</dd></div>
+              <div><dt>Artist</dt><dd>{currentTrack.artist}</dd></div>
+              <div><dt>Album</dt><dd>{currentTrack.album || "—"}</dd></div>
+              <div><dt>Genre</dt><dd>{currentTrack.genre || "—"}</dd></div>
+              <div><dt>Year</dt><dd>{currentTrack.year || "—"}</dd></div>
+              <div><dt>Length</dt><dd>{currentTrack.duration ? formatTime(currentTrack.duration) : "—"}</dd></div>
+              <div><dt>Source</dt><dd>{currentTrack.local ? "Local file" : offline ? "Saved offline" : "Catalog stream"}</dd></div>
+            </dl>
           </div>
         </div>
+      )}
+
+      {showOutput && (
+        <OutputSheet
+          onClose={() => setShowOutput(false)}
+          onOpenPipeline={() => { setShowOutput(false); setPipelineOpen(true); }}
+        />
       )}
 
       {pipelineOpen && <AudioPipeline onClose={() => setPipelineOpen(false)} />}

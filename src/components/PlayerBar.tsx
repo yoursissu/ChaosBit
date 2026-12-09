@@ -42,6 +42,8 @@ export function PlayerBar() {
     sleepEndsAt,
     setSleepTimer,
     palette,
+    playback,
+    retryPlayback,
   } = useApp();
   const snap = usePlayback();
   const [sleepOpen, setSleepOpen] = useState(false);
@@ -84,6 +86,19 @@ export function PlayerBar() {
             {currentTrack?.title ?? "Nothing playing"}
           </button>
           <span className="now-artist">{currentTrack?.artist ?? "Pick a track to start the orbit"}</span>
+          {playback.state === "loading" && currentTrack && (
+            <span className="now-status loading" role="status">
+              Loading full song…
+            </span>
+          )}
+          {playback.state === "error" && currentTrack && (
+            <span className="now-status error" role="alert">
+              Couldn't play this song
+              <button className="status-retry" onClick={retryPlayback}>
+                Retry
+              </button>
+            </span>
+          )}
         </div>
         {currentTrack && (
           <button

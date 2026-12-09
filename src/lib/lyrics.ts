@@ -9,7 +9,15 @@ interface LrclibResult {
   instrumental?: boolean;
 }
 
-const memory = new Map<string, LyricLine[] | null>();
+export interface LyricsResult {
+  lines: LyricLine[];
+  /** False when the source had no timestamps — the lines are a plain text block. */
+  synced: boolean;
+  /** Highlight moment in seconds, only when the source sends one. */
+  highlight: number | null;
+}
+
+const memory = new Map<string, LyricsResult | null>();
 
 function parseLrc(lrc: string): LyricLine[] {
   const lines: LyricLine[] = [];
@@ -48,7 +56,7 @@ function fromPlain(text: string, duration: number): LyricLine[] {
   }));
 }
 
-export async function fetchLyrics(track: Track): Promise<LyricLine[] | null> {
+export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
   const key = `${track.title}::${track.artist}`.toLowerCase();
   if (memory.has(key)) return memory.get(key)!;
 
@@ -69,17 +77,23 @@ export async function fetchLyrics(track: Track): Promise<LyricLine[] | null> {
         memory.set(key, null);
         return null;
       }
+      const highlight = readHighlight(data);
       if (data.syncedLyrics) {
         const lines = parseLrc(data.syncedLyrics);
         if (lines.length) {
-          memory.set(key, lines);
-          return lines;
+          const result: LyricsResult = { lines, synced: true, highlight };
+          memory.set(key, result);
+          return result;
         }
       }
       if (data.plainLyrics) {
-        const lines = fromPlain(data.plainLyrics, track.duration);
-        memory.set(key, lines);
-        return lines;
+        const result: LyricsResult = {
+          lines: fromPlain(data.plainLyrics, track.duration),
+          synced: false,
+          highlight,
+        };
+        memory.set(key, result);
+        return result;
       }
     }
   } catch {
@@ -93,9 +107,13 @@ export async function fetchLyrics(track: Track): Promise<LyricLine[] | null> {
     if (res.ok) {
       const data = (await res.json()) as { lyrics?: string };
       if (data.lyrics) {
-        const lines = fromPlain(data.lyrics, track.duration);
-        memory.set(key, lines);
-        return lines;
+        const result: LyricsResult = {
+          lines: fromPlain(data.lyrics, track.duration),
+          synced: false,
+          highlight: null,
+        };
+        memory.set(key, result);
+        return result;
       }
     }
   } catch {
@@ -104,6 +122,26 @@ export async function fetchLyrics(track: Track): Promise<LyricLine[] | null> {
 
   memory.set(key, null);
   return null;
+}
+
+/**
+ * A highlight moment is used only when the lyrics source sends one. The public
+ * lyrics APIs do not, so this normally returns null and no marker is drawn.
+ */
+function readHighlight(data: LrclibResult): number | null {
+  const raw = (data as LrclibResult & { highlight?: number; chorusTime?: number }).highlight ??
+    (data as LrclibResult & { chorusTime?: number }).chorusTime;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : null;
+}
+
+/** Shifts every line by the offset (positive seconds = lyrics appear later). */
+export function offsetLines(lines: LyricLine[], offset: number): LyricLine[] {
+  if (!offset) return lines;
+  return lines.map((line) => ({
+    ...line,
+    time: Math.max(0, line.time + offset),
+    words: line.words.map((w) => ({ ...w, time: Math.max(0, w.time + offset) })),
+  }));
 }
 
 export function activeLyricIndex(lines: LyricLine[], time: number): number {

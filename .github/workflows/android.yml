@@ -1,15 +1,19 @@
-# ChaosBit Android build — SIGNED release APK (v5)
-# Change from v4: builds the RELEASE APK (unsigned) and signs it with the
-# one permanent keystore from GitHub Secrets, so every release has the same
-# signature and installs as an update over the previous version.
+# ChaosBit Android build — SIGNED release APK and GitHub Release (v6)
+#
+# Change from v5: the APK is published as a GitHub Release asset, because the
+# in-app updater reads https://api.github.com/repos/yoursissu/ChaosBit/releases/latest
+# and needs a public direct download link. Artifacts expire and need a login.
+#
+# Version rules (the updater depends on them):
+#   - package.json version is the only place to bump, e.g. 1.0.7
+#   - the release tag is always vX.Y.Z, matching that version
+#   - the attached file is always named ChaosBit-vX.Y.Z.apk
+# This workflow copies the version into android/app/build.gradle (versionName
+# and versionCode) so the installed app reports the same number.
 #
 # Required secrets (repo Settings -> Secrets and variables -> Actions):
 #   ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
 #   (created once by the "Generate Signing Keystore" workflow)
-#
-# NOTE: the first release built with this workflow still needs a clean
-# reinstall, because earlier APKs were signed with throwaway runner keys.
-# After that, all updates install normally.
 
 name: Build Android APK
 
@@ -17,6 +21,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -60,6 +67,16 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync android
 
+      - name: Copy version into the Android build
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          CODE=$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(Number); a*10000+b*100+c")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          sed -i "s/versionCode [0-9]\+/versionCode $CODE/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"$VERSION\"/" android/app/build.gradle
+          echo "Building version $VERSION (versionCode $CODE)"
+          grep -E "versionCode|versionName" android/app/build.gradle
+
       - name: Build release APK (unsigned)
         run: |
           cd android
@@ -85,6 +102,26 @@ jobs:
             --out "$SIGNED" "$UNSIGNED"
           "$BUILD_TOOLS/apksigner" verify "$SIGNED"
           echo "APK signed and verified."
+
+      - name: Publish GitHub Release with the APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          ASSET="ChaosBit-v${VERSION}.apk"
+          cp "$APK" "$ASSET"
+          NOTES=$(git log -1 --pretty=%s)
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "Release v${VERSION} exists — replacing the APK."
+            gh release edit "v${VERSION}" --notes "$NOTES"
+            gh release upload "v${VERSION}" "$ASSET" --clobber
+          else
+            gh release create "v${VERSION}" "$ASSET" \
+              --title "ChaosBit v${VERSION}" \
+              --notes "$NOTES" \
+              --target main
+          fi
+          echo "Published v${VERSION} with $ASSET"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

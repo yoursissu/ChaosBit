@@ -14,9 +14,10 @@ import type { Playlist, Quality, RepeatMode, Settings, Track, ViewState } from "
 import { extractPalette, shuffleArray, uid } from "../lib/utils";
 import { deleteDownload, listDownloads, saveDownload } from "../lib/db";
 import { useNetwork, type NetworkState } from "../lib/network";
-import { setArtworkSize } from "../lib/api";
+import { lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
+import { clearStreamCache, resolveTrackStream } from "../lib/streams";
 import {
   adoptSyncCode,
   cloudConfigured,
@@ -74,7 +75,16 @@ export const DEFAULT_SETTINGS: Settings = {
   sleepTimer: null,
   sleepMode: "minutes",
   navGlass: 62,
+  autoPlay: true,
 };
+
+export interface PlayEvent {
+  id: string;
+  at: number;
+  title: string;
+  artist: string;
+  duration: number;
+}
 
 interface Persisted {
   liked: Track[];
@@ -84,6 +94,45 @@ interface Persisted {
   artistPlays: Record<string, number>;
   listenedSeconds: number;
   settings: Settings;
+  follows: string[];
+  playLog: PlayEvent[];
+}
+
+const FOLLOWS_KEY = "chaosbit:followed-artists";
+const SLEEP_KEY = "chaosbit:sleep:v1";
+const OFFSET_KEY = "chaosbit:lyrics-offset:v1";
+const PLAY_LOG_LIMIT = 600;
+
+function readFollows(): string[] {
+  try {
+    const raw = localStorage.getItem(FOLLOWS_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function readSleep(): { endsAt: number | null; afterTrack: boolean } {
+  try {
+    const raw = localStorage.getItem(SLEEP_KEY);
+    if (!raw) return { endsAt: null, afterTrack: false };
+    const parsed = JSON.parse(raw) as { endsAt?: number | null; afterTrack?: boolean };
+    const endsAt = typeof parsed.endsAt === "number" && parsed.endsAt > Date.now() ? parsed.endsAt : null;
+    return { endsAt, afterTrack: Boolean(parsed.afterTrack) };
+  } catch {
+    return { endsAt: null, afterTrack: false };
+  }
+}
+
+function readOffsets(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(OFFSET_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 function readPersisted(): Persisted {
@@ -95,11 +144,12 @@ function readPersisted(): Persisted {
     artistPlays: {},
     listenedSeconds: 0,
     settings: DEFAULT_SETTINGS,
+    follows: [],
+    playLog: [],
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<Persisted>;
+    const parsed = raw ? (JSON.parse(raw) as Partial<Persisted>) : {};
     return {
       liked: parsed.liked ?? [],
       playlists: parsed.playlists ?? [],
@@ -108,6 +158,8 @@ function readPersisted(): Persisted {
       artistPlays: parsed.artistPlays ?? {},
       listenedSeconds: parsed.listenedSeconds ?? 0,
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+      follows: Array.isArray(parsed.follows) ? parsed.follows : readFollows(),
+      playLog: Array.isArray(parsed.playLog) ? parsed.playLog : [],
     };
   } catch {
     return fallback;
@@ -169,6 +221,10 @@ interface AppContextValue {
   setEqOpen: (open: boolean) => void;
   toast: (message: string) => void;
   playTracks: (tracks: Track[], startIndex?: number, label?: string) => void;
+  /** Resolving / playing / failed state for the current song. */
+  playback: PlaybackStatus;
+  /** Try the current song again after a failed stream resolve. */
+  retryPlayback: () => void;
   playTrackNow: (track: Track) => void;
   toggle: () => void;
   next: () => void;
@@ -179,6 +235,18 @@ interface AppContextValue {
   playNext: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
+  /** Keep the current track, drop everything after it. */
+  clearUpcoming: () => void;
+  /** Pull similar songs when the queue runs dry. */
+  autoExtend: () => Promise<boolean>;
+  follows: string[];
+  toggleFollow: (artistKey: string) => void;
+  isFollowing: (artistKey: string) => boolean;
+  playLog: PlayEvent[];
+  lyricsOffsetFor: (trackId: string) => number;
+  setLyricsOffset: (trackId: string, seconds: number) => void;
+  /** Drag-and-drop reorder that keeps playback on the same track. */
+  reorderQueue: (from: number, to: number) => void;
   moveInQueue: (index: number, direction: -1 | 1) => void;
   updateSettings: (patch: Partial<Settings>) => void;
   toggleLike: (track: Track) => void;
@@ -201,6 +269,8 @@ interface AppContextValue {
   account: AuthUser | null;
   signInWithGoogle: () => Promise<void>;
   signOutAccount: () => Promise<void>;
+  /** Sign out, then reopen the Google account chooser. */
+  switchGoogleAccount: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -215,6 +285,13 @@ export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error("useApp must be used within AppProvider");
   return ctx;
+}
+
+/** What the player is doing between a tap and audible audio. */
+export interface PlaybackStatus {
+  state: "idle" | "loading" | "playing" | "error";
+  message: string | null;
+  trackId: string | null;
 }
 
 export function usePlayback(): EngineSnapshot {
@@ -239,8 +316,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [miniPlayerHidden, setMiniPlayerHidden] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
-  const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(null);
-  const [sleepAfterTrack, setSleepAfterTrack] = useState(false);
+  const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(() => readSleep().endsAt);
+  const [sleepAfterTrack, setSleepAfterTrack] = useState(() => readSleep().afterTrack);
   const [sleepMode, setSleepMode] = useState<"minutes" | "track">("minutes");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [palette, setPalette] = useState({ accent: "#1ed760", secondary: "#2ee6c5" });
@@ -249,6 +326,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [syncCode, setSyncCode] = useState(getSyncCode);
   const [lastSync, setLastSync] = useState<number | null>(readLastSync);
   const [account, setAccount] = useState<AuthUser | null>(() => readSession()?.user ?? null);
+  const [follows, setFollows] = useState<string[]>(restored.follows);
+  const [playLog, setPlayLog] = useState<PlayEvent[]>(restored.playLog);
+  const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
+  const [playback, setPlayback] = useState<PlaybackStatus>({ state: "idle", message: null, trackId: null });
   const backendRef = useRef<"engine" | "youtube">("engine");
 
   const unshuffled = useRef<Track[] | null>(null);
@@ -349,6 +430,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPlayCounts((p) => ({ ...p, [track.id]: (p[track.id] ?? 0) + 1 }));
     setArtistPlays((p) => ({ ...p, [track.artist]: (p[track.artist] ?? 0) + 1 }));
     setHistory((h) => [track, ...h.filter((t) => t.id !== track.id)].slice(0, 60));
+    setPlayLog((log) =>
+      [{ id: track.id, at: Date.now(), title: track.title, artist: track.artist, duration: track.duration || 0 }, ...log].slice(
+        0,
+        PLAY_LOG_LIMIT
+      )
+    );
   }, []);
 
   const withOffline = useCallback((track: Track): Track => {
@@ -369,28 +456,99 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       const nxt = i + 1 < q.length ? q[i + 1] : repeat === "all" && q.length ? q[0] : null;
-      engine.armNext(nxt ? withOffline(nxt) : null);
+      // Only preload a track that already has a full-length source; a catalogue
+      // preview must never slip into gapless playback.
+      const ready = nxt && (nxt.streamUrl || stateRef.current.downloads[nxt.id]);
+      engine.armNext(ready && nxt ? withOffline(nxt) : null);
     },
     [withOffline]
   );
 
+  /**
+   * Play a track in full.
+   *
+   * Order: the downloaded copy if there is one, then a full-length audio
+   * stream from Piped, then the official YouTube embed when an API key is
+   * configured, then an honest error with Retry. A 30-second catalogue
+   * preview is never used as the playback source.
+   */
   const playResolved = useCallback(
-    async (track: Track) => {
-      let t = withOffline(track);
-      // Resolve a full-length YouTube video for fallback when configured.
-      if (!t.youtubeId && youTubeConfigured()) {
+    async (track: Track, force = false) => {
+      const cached = stateRef.current.downloads[track.id];
+      if (cached?.url) {
+        backendRef.current = "engine";
+        setPlayback({ state: "playing", message: null, trackId: track.id });
+        void engine.play({ ...track, src: cached.url });
+        return;
+      }
+      if (!force && track.streamUrl) {
+        backendRef.current = "engine";
+        setPlayback({ state: "playing", message: null, trackId: track.id });
+        void engine.play(track);
+        return;
+      }
+
+      const confirmPlaying = async (timeoutMs: number) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          if (engine.getSnapshot().playing) return true;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return engine.getSnapshot().playing;
+      };
+
+      setPlayback({ state: "loading", message: null, trackId: track.id });
+      try {
+        const stream = await resolveTrackStream(track, force);
+        const full: Track = {
+          ...track,
+          src: stream.url,
+          streamUrl: stream.url,
+          duration: stream.duration || track.duration,
+        };
+        setQueue((q) => q.map((t) => (t.id === track.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+        backendRef.current = "engine";
+        await engine.play(full);
+        if (await confirmPlaying(6000)) {
+          setPlayback({ state: "playing", message: null, trackId: track.id });
+          return;
+        }
+        throw new Error("The stream did not start");
+      } catch {
+        /* try the official player next */
+      }
+
+      if (youTubeConfigured()) {
         try {
-          const res = await searchYouTube(`${t.title} ${t.artist}`, 1);
-          if (res[0]?.id) t = { ...t, youtubeId: res[0].id };
+          const res = await searchYouTube(`${track.title} ${track.artist}`, 1);
+          if (res[0]?.id) {
+            backendRef.current = "youtube";
+            await engine.play({ ...track, youtubeId: res[0].id });
+            if (await confirmPlaying(8000)) {
+              setPlayback({ state: "playing", message: null, trackId: track.id });
+              return;
+            }
+          }
         } catch {
-          /* ignore */
+          /* fall through to the error state */
         }
       }
-      backendRef.current = t.youtubeId ? "youtube" : "engine";
-      void engine.play(t);
+
+      const message = "Couldn't play this song — check your connection and try again";
+      engine.pause();
+      setPlayback({ state: "error", message, trackId: track.id });
+      toast(message);
     },
-    [withOffline]
+    [toast]
   );
+
+  const retryPlayback = useCallback(() => {
+    const { queue: q, index: i } = stateRef.current;
+    const track = q[i];
+    if (!track) return;
+    clearStreamCache(track.id);
+    void playResolved(track, true);
+  }, [playResolved]);
 
   const startAt = useCallback(
     (q: Track[], i: number, label?: string) => {
@@ -475,6 +633,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     else engine.seek(0);
   }, [startAt]);
 
+  /**
+   * AutoPlay: when nothing is left, pull more songs from the same artist and
+   * keep the queue going. Returns false when the catalog had nothing new.
+   */
+  const autoExtend = useCallback(async (): Promise<boolean> => {
+    const { queue: q, index: i } = stateRef.current;
+    const seed = q[i] ?? q[q.length - 1];
+    if (!seed) return false;
+    const seen = new Set(q.map((t) => t.id));
+    let candidates: Track[] = [];
+    try {
+      if (seed.artistId) candidates = await lookupTracks(seed.artistId, 25).catch(() => [] as Track[]);
+      if (candidates.length < 5) {
+        const more = await searchTracks(seed.artist, 25).catch(() => [] as Track[]);
+        candidates = [...candidates, ...more];
+      }
+    } catch {
+      return false;
+    }
+    const fresh: Track[] = [];
+    for (const t of candidates) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      fresh.push(t);
+      if (fresh.length >= 10) break;
+    }
+    if (!fresh.length) return false;
+    startAt([...q, ...fresh], q.length);
+    toast(`AutoPlay added ${fresh.length} similar track${fresh.length === 1 ? "" : "s"}`);
+    return true;
+  }, [startAt, toast]);
+
   useEffect(() => {
     engine.onAdvance = () => {
       const { queue: q, index: i } = stateRef.current;
@@ -483,6 +673,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { settings: s } = stateRef.current;
       const ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
+        if (s.autoPlay) {
+          void autoExtend().then((ok) => {
+            if (!ok) engine.pause();
+          });
+          return;
+        }
         engine.pause();
         return;
       }
@@ -504,13 +700,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cur) void scrobbleTrack({ title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration }, trackStartRef.current);
       const ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
+        if (s.autoPlay) {
+          void autoExtend().then((ok) => {
+            if (!ok) engine.pause();
+          });
+          return;
+        }
         engine.pause();
         return;
       }
       startAt(q, ni);
     };
-    engine.onError = (message) => toast(message);
-  }, [armFrom, recordPlay, startAt, toast]);
+    engine.onError = () => {
+      const { queue: q, index: i } = stateRef.current;
+      const message = "Couldn't play this song — check your connection and try again";
+      setPlayback({ state: "error", message, trackId: q[i]?.id ?? null });
+      toast(message);
+    };
+  }, [armFrom, autoExtend, recordPlay, startAt, toast]);
 
   const addToQueue = useCallback(
     (track: Track) => {
@@ -561,6 +768,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setIndex(0);
     setContextLabel("");
   }, []);
+
+  /** Drops everything after the current track. The current track keeps playing. */
+  const clearUpcoming = useCallback(() => {
+    const { index: i } = stateRef.current;
+    setQueue((q) => {
+      const next = q.slice(0, i + 1);
+      engine.armNext(null);
+      return next;
+    });
+    toast("Queue cleared — this track keeps playing");
+  }, [toast]);
+
+  const toggleFollow = useCallback((artistKey: string) => {
+    if (!artistKey) return;
+    setFollows((list) => (list.includes(artistKey) ? list.filter((x) => x !== artistKey) : [...list, artistKey]));
+  }, []);
+
+  const isFollowing = useCallback((artistKey: string) => follows.includes(artistKey), [follows]);
+
+  const setLyricsOffset = useCallback((trackId: string, seconds: number) => {
+    const clamped = Math.max(-5, Math.min(5, Math.round(seconds * 2) / 2));
+    setLyricsOffsets((map) => ({ ...map, [trackId]: clamped }));
+  }, []);
+
+  const lyricsOffsetFor = useCallback((trackId: string) => lyricsOffsets[trackId] ?? 0, [lyricsOffsets]);
+
+  /** Moves one queue row to another position, keeping the current track playing. */
+  const reorderQueue = useCallback(
+    (from: number, to: number) => {
+      setQueue((q) => {
+        if (from === to || from < 0 || to < 0 || from >= q.length || to >= q.length) return q;
+        const copy = [...q];
+        const [moved] = copy.splice(from, 1);
+        copy.splice(to, 0, moved);
+        const currentId = q[stateRef.current.index]?.id;
+        const nextIndex = currentId ? copy.findIndex((t) => t.id === currentId) : stateRef.current.index;
+        if (nextIndex >= 0 && nextIndex !== stateRef.current.index) setIndex(nextIndex);
+        const after = copy[nextIndex + 1];
+        if (after) engine.armNext(withOffline(after));
+        return copy;
+      });
+    },
+    [withOffline]
+  );
 
   const moveInQueue = useCallback((at: number, direction: -1 | 1) => {
     setQueue((q) => {
@@ -763,6 +1014,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPlayCounts({});
     setArtistPlays({});
     setListenedSeconds(0);
+    setPlayLog([]);
     toast("Listening history cleared");
   }, [toast]);
 
@@ -814,13 +1066,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // persist library
   useEffect(() => {
-    const payload: Persisted = { liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings };
+    const payload: Persisted = {
+      liked,
+      playlists,
+      history,
+      playCounts,
+      artistPlays,
+      listenedSeconds,
+      settings,
+      follows,
+      playLog,
+    };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       /* storage full */
     }
-  }, [liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings]);
+  }, [liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings, follows, playLog]);
+
+  // follows on this device, for the artist pages
+  useEffect(() => {
+    try {
+      localStorage.setItem(FOLLOWS_KEY, JSON.stringify(follows));
+    } catch {
+      /* storage full */
+    }
+  }, [follows]);
+
+  // sleep timer survives a restart
+  useEffect(() => {
+    try {
+      localStorage.setItem(SLEEP_KEY, JSON.stringify({ endsAt: sleepEndsAt, afterTrack: sleepAfterTrack }));
+    } catch {
+      /* storage full */
+    }
+  }, [sleepEndsAt, sleepAfterTrack]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFSET_KEY, JSON.stringify(lyricsOffsets));
+    } catch {
+      /* storage full */
+    }
+  }, [lyricsOffsets]);
 
   // theme: dark / light / follow the system
   useEffect(() => {
@@ -1020,6 +1308,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         artistPlays,
         listenedSeconds,
         settings,
+        follows,
       };
       const token = await ensureAccessToken();
       const at = await putLibrary(snapshot, token ?? undefined);
@@ -1034,7 +1323,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       setCloudBusy(false);
     }
-  }, [artistPlays, cloudBusy, history, liked, listenedSeconds, playCounts, playlists, settings, toast]);
+  }, [artistPlays, cloudBusy, follows, history, liked, listenedSeconds, playCounts, playlists, settings, toast]);
 
   const restoreFromCloud = useCallback(async () => {
     if (!cloudConfigured || cloudBusy) return;
@@ -1053,6 +1342,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setArtistPlays(data.artistPlays);
       setListenedSeconds(data.listenedSeconds);
       if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+      if (data.follows?.length) setFollows(data.follows);
       const stamp = Date.now();
       setLastSync(stamp);
       writeLastSync(stamp);
@@ -1094,7 +1384,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signOutAccount = useCallback(async () => {
     await signOutSession();
     setAccount(null);
-    toast("Signed out of Google");
+    toast("Signed out");
+  }, [toast]);
+
+  /** Sign out first so the old account cannot linger, then ask Google to pick. */
+  const switchGoogleAccount = useCallback(async () => {
+    if (!authConfigured) {
+      toast("Supabase auth is not configured in this build");
+      return;
+    }
+    await signOutSession();
+    setAccount(null);
+    setLastSync(null);
+    try {
+      await startGoogleSignIn({ selectAccount: true });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not start Google sign-in");
+    }
   }, [toast]);
 
   const navigate = useCallback((nextView: ViewState) => {
@@ -1141,6 +1447,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       account,
       signInWithGoogle,
       signOutAccount,
+      switchGoogleAccount,
       navigate,
       goBack,
       setQueueOpen,
@@ -1149,6 +1456,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
        setEqOpen,
       toast,
       playTracks,
+      playback,
+      retryPlayback,
       playTrackNow,
       toggle,
       next,
@@ -1163,6 +1472,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       playNext,
       removeFromQueue,
       clearQueue,
+      clearUpcoming,
+      autoExtend,
+      follows,
+      toggleFollow,
+      isFollowing,
+      playLog,
+      lyricsOffsetFor,
+      setLyricsOffset,
+      reorderQueue,
       moveInQueue,
       updateSettings,
       toggleLike,
@@ -1181,8 +1499,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, account, signInWithGoogle, signOutAccount, navigate, goBack, toast, playTracks,
-      playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, moveInQueue,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode,       account, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
+      playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
+      follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,
       addTrackToPlaylist, removeTrackFromPlaylist, downloadTrack, removeDownload, importFiles,
       setSleepTimer, clearHistory,

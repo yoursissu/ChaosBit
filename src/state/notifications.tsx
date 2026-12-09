@@ -2,6 +2,13 @@ import { createContext, useContext, useEffect, useState, useCallback, useRef } f
 import { loadGenreRow, GENRE_ROWS } from "../lib/api";
 import type { Track } from "../types";
 import { VERSIONS as VERSION_DATA } from "../data/versions";
+import {
+  catalogueDue,
+  fetchCatalogue,
+  noteLines,
+  readCatalogueCache,
+  type CatalogueEntry,
+} from "../lib/updates";
 
 export interface Release {
   id: string;
@@ -22,6 +29,10 @@ export interface Version {
   isLatest: boolean;
   isUpcoming: boolean;
   isRead: boolean;
+  /** Full release notes from GitHub, when the entry comes from a release. */
+  notes?: string;
+  apkUrl?: string | null;
+  pageUrl?: string;
 }
 
 const RELEASES_KEY = "chaosbit:notifications:releases:v1";
@@ -44,6 +55,13 @@ function saveReleases(list: Release[]) {
   } catch {
     /* quota */
   }
+}
+
+function formatReleaseDate(iso: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 function loadVersionsRead(): Set<string> {
@@ -92,6 +110,10 @@ interface NotificationContextValue {
   releases: Release[];
   versions: Version[];
   loading: boolean;
+  /** Catalogue load state, for the retry and empty states. */
+  catalogueStatus: "idle" | "loading" | "ready" | "error";
+  /** Re-reads GitHub releases; `force` ignores the six-hour cache window. */
+  refreshCatalogue: (force?: boolean) => Promise<void>;
   markReleaseSeen: (id: string) => void;
   markVersionSeen: (version: string) => void;
   markAllRead: () => void;
@@ -104,18 +126,81 @@ const NotificationContext = createContext<NotificationContextValue | null>(null)
 export function NotificationsProvider({ children }: { children: React.ReactNode }) {
   const [releases, setReleases] = useState<Release[]>(() => loadReleases());
   const [versionsRead, setVersionsRead] = useState<Set<string>>(() => loadVersionsRead());
+  const [catalogue, setCatalogue] = useState<CatalogueEntry[] | null>(() => readCatalogueCache()?.entries ?? null);
+  const [catalogueStatus, setCatalogueStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const catalogueBusy = useRef(false);
   const [loading, setLoading] = useState(false);
   const fetchedRef = useRef(false);
 
-  const versions: Version[] = VERSION_DATA.map((v) => ({
-    version: v.version,
-    date: v.date,
-    title: v.title,
-    changes: v.changes,
-    isLatest: v.status === "latest",
-    isUpcoming: v.status === "coming-soon",
-    isRead: versionsRead.has(v.version),
-  }));
+  /**
+   * Catalogue entries come from GitHub releases. The bundled list is used only
+   * when nothing could ever be loaded, and never adds a duplicate tag.
+   */
+  const versions: Version[] = (() => {
+    const fromGithub: Version[] = (catalogue ?? []).map((entry, i) => {
+      // GitHub bodies often repeat the release name as their first line.
+      const lines = entry.notes.split(/\r?\n/);
+      const first = (lines[0] ?? "").replace(/[#>*_`]/g, "").trim().toLowerCase();
+      const wanted = entry.title.replace(/[#>*_`]/g, "").trim().toLowerCase();
+      // Drop a leading line that is just the release name again.
+      if (wanted && (first === wanted || first.startsWith(wanted) || wanted.startsWith(first))) lines.shift();
+      const notes = lines.join("\n").replace(/^\s+/, "").trim();
+      return {
+      version: entry.version,
+      date: formatReleaseDate(entry.publishedAt),
+      title: entry.title,
+      changes: noteLines(notes || entry.notes, 6),
+      isLatest: i === 0,
+      isUpcoming: false,
+      isRead: versionsRead.has(entry.version),
+      notes: notes || entry.notes,
+      apkUrl: entry.apkUrl,
+      pageUrl: entry.pageUrl,
+      };
+    });
+    if (fromGithub.length) return fromGithub;
+    const seen = new Set(fromGithub.map((v) => v.version.toLowerCase()));
+    return VERSION_DATA.filter((v) => {
+      const key = v.version.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map((v) => ({
+      version: v.version,
+      date: v.date,
+      title: v.title,
+      changes: v.changes,
+      isLatest: v.status === "latest",
+      isUpcoming: v.status === "coming-soon",
+      isRead: versionsRead.has(v.version),
+    }));
+  })();
+
+  const refreshCatalogue = useCallback(async (force = false) => {
+    if (!force && !catalogueDue()) return;
+    if (catalogueBusy.current) return;
+    catalogueBusy.current = true;
+    const firstLoad = !readCatalogueCache();
+    setCatalogueStatus("loading");
+    try {
+      const entries = await fetchCatalogue();
+      setCatalogue(entries);
+      setCatalogueStatus("ready");
+      if (firstLoad) {
+        // History the device has never seen must not inflate the badge.
+        setVersionsRead((prev) => {
+          const next = new Set(prev);
+          entries.forEach((entry) => next.add(entry.version));
+          saveVersionsRead(next);
+          return next;
+        });
+      }
+    } catch {
+      setCatalogueStatus("error");
+    } finally {
+      catalogueBusy.current = false;
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -163,9 +248,10 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
     if (fetchedRef.current) return;
     fetchedRef.current = true;
     void refresh();
+    void refreshCatalogue();
     const interval = window.setInterval(() => void refresh(), 30 * 60 * 1000);
     return () => window.clearInterval(interval);
-  }, [refresh]);
+  }, [refresh, refreshCatalogue]);
 
   const markReleaseSeen = useCallback((id: string) => {
     setReleases((prev) => {
@@ -201,7 +287,18 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
 
   return (
     <NotificationContext.Provider
-      value={{ releases, versions, loading, markReleaseSeen, markVersionSeen, markAllRead, unread, refresh }}
+      value={{
+        releases,
+        versions,
+        loading,
+        catalogueStatus,
+        refreshCatalogue,
+        markReleaseSeen,
+        markVersionSeen,
+        markAllRead,
+        unread,
+        refresh,
+      }}
     >
       {children}
     </NotificationContext.Provider>

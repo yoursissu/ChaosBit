@@ -17,6 +17,8 @@ export interface LibrarySnapshot {
   artistPlays: Record<string, number>;
   listenedSeconds: number;
   settings: Settings;
+  /** Artist keys the listener follows. */
+  follows?: string[];
 }
 
 interface CloudPayload extends LibrarySnapshot {
@@ -147,5 +149,6 @@ export async function getLibrary(token?: string): Promise<LibrarySnapshot | null
     artistPlays: data.artistPlays ?? {},
     listenedSeconds: data.listenedSeconds ?? 0,
     settings: data.settings,
+    follows: Array.isArray(data.follows) ? data.follows : [],
   };
 }

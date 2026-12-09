@@ -137,8 +137,14 @@ async function googleProviderReady(): Promise<{ ready: boolean; message?: string
   }
 }
 
-/** Redirects the browser to Google's consent screen via Supabase. */
-export async function signInWithGoogle(): Promise<void> {
+/**
+ * Redirects the browser to Google's consent screen via Supabase.
+ *
+ * `selectAccount` adds `prompt=select_account`, which Supabase forwards to
+ * Google, so the account chooser always appears instead of silently signing
+ * the previous account back in.
+ */
+export async function signInWithGoogle(options?: { selectAccount?: boolean }): Promise<void> {
   if (!authConfigured) throw new Error("Supabase is not configured");
   const provider = await googleProviderReady();
   if (!provider.ready) throw new Error(`Google sign-in: ${provider.message ?? "provider not enabled"}`);
@@ -147,6 +153,7 @@ export async function signInWithGoogle(): Promise<void> {
   const url = new URL(`${supabaseUrl}/auth/v1/authorize`);
   url.searchParams.set("provider", "google");
   url.searchParams.set("redirect_to", redirectUrl());
+  if (options?.selectAccount) url.searchParams.set("prompt", "select_account");
   url.searchParams.set("code_challenge", await challengeFor(verifier));
   url.searchParams.set("code_challenge_method", "s256");
   const authUrl = url.toString();

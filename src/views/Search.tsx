@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Search as SearchIcon, Play, X, Loader, Mic2 } from "lucide-react";
-import { searchEverything } from "../lib/api";
+import { searchEverything, searchTracks } from "../lib/api";
+import { useGeoCountry } from "../lib/geo";
+import { languageName, profileFor } from "../lib/regionCatalog";
 import type { AlbumRef, ArtistRef, Track } from "../types";
 import { useApp } from "../state/store";
 import { TrackList } from "../components/TrackList";
@@ -10,6 +12,11 @@ const RECENT_KEY = "chaosbit:recent-searches";
 
 export function SearchView() {
   const { view, playTracks, navigate } = useApp();
+  const geo = useGeoCountry(true);
+  const country = geo.detection?.country ?? null;
+  const region = profileFor(country);
+  const languages = (region?.languages ?? []).filter((l) => l !== "en").slice(0, 6);
+  const [lang, setLang] = useState<string | null>(null);
   const [term, setTerm] = useState(view.query ?? "");
   const [tracks, setTracks] = useState<Track[]>([]);
   const [artists, setArtists] = useState<ArtistRef[]>([]);
@@ -47,9 +54,22 @@ export function SearchView() {
     setError(null);
     const id = window.setTimeout(async () => {
       try {
-        const result = await searchEverything(q);
+        // The detected country is a request parameter: local artists and songs
+        // come back from that storefront and are shown first.
+        const [result, local, language] = await Promise.all([
+          searchEverything(q, country ?? undefined),
+          country ? searchTracks(q, 25, country).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
+          lang && country ? searchTracks(q, 20, country, lang).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
+        ]);
         if (cancelled) return;
-        setTracks(result.tracks);
+        const seen = new Set<string>();
+        const merged: Track[] = [];
+        for (const t of [...language, ...local, ...result.tracks]) {
+          if (seen.has(t.id)) continue;
+          seen.add(t.id);
+          merged.push(t);
+        }
+        setTracks(merged);
         setArtists(result.artists.slice(0, 8));
         setAlbums(result.albums.slice(0, 8));
         setRecent((prev) => {
@@ -62,7 +82,10 @@ export function SearchView() {
           return next;
         });
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Search failed");
+        if (!cancelled) {
+          console.warn("Search failed", e);
+          setError("Couldn't load this right now. Check your connection and try again.");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -71,7 +94,7 @@ export function SearchView() {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [term]);
+  }, [term, country, lang]);
 
   const hasResults = tracks.length > 0 || albums.length > 0 || artists.length > 0;
 
@@ -93,6 +116,25 @@ export function SearchView() {
           </button>
         )}
       </div>
+
+      {term.trim().length >= 2 && languages.length > 0 && (
+        <Section title="Language" subtitle="Narrow the songs, not the artist search">
+          <div className="chip-row">
+            <button className={`chip ${lang === null ? "on" : ""}`} onClick={() => setLang(null)}>
+              Any
+            </button>
+            {languages.map((code) => (
+              <button
+                key={code}
+                className={`chip ${lang === code ? "on" : ""}`}
+                onClick={() => setLang(lang === code ? null : code)}
+              >
+                {languageName(code)}
+              </button>
+            ))}
+          </div>
+        </Section>
+      )}
 
       {!term && (
         <>

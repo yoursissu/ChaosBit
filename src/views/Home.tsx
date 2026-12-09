@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { Play, Sparkles, Compass } from "lucide-react";
 import { GENRE_ROWS, loadGenreRow, type GenreRow } from "../lib/api";
+import { useGeoCountry } from "../lib/geo";
+import { loadRegionFeed, profileFor, type RegionLane } from "../lib/regionCatalog";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
 import { Section, Shelf, TrackCard } from "../components/Cards";
+import { TopArtists } from "../components/TopArtists";
 
 interface LoadedRow {
   row: GenreRow;
@@ -43,6 +46,41 @@ function useGenreRows(count: number) {
   return { rows, loading };
 }
 
+/**
+ * The Listen Now feed.
+ *
+ * The detected country decides what is requested (`country=` on the catalogue
+ * call); no country name is shown. Until detection resolves the feed waits,
+ * and if detection fails the global catalogue is used silently.
+ */
+function useRegionLanes() {
+  const geo = useGeoCountry(true);
+  const region = profileFor(geo.detection?.country ?? null);
+  const [lanes, setLanes] = useState<RegionLane[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (geo.status === "loading" && !geo.detection) return;
+    let cancelled = false;
+    setLoading(true);
+    setLanes([]);
+    loadRegionFeed(region, 16)
+      .then((feed) => {
+        if (cancelled) return;
+        setLanes(feed.lanes);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [region?.code, geo.status, geo.detection?.country]);
+
+  return { lanes, loading, country: geo.detection?.country ?? null };
+}
+
 function SkeletonShelf() {
   return (
     <div className="shelf">
@@ -59,8 +97,8 @@ function SkeletonShelf() {
 
 export function Home() {
   const { playTracks, navigate, history, toast } = useApp();
-  const { rows, loading } = useGenreRows(6);
-  const featured = rows[0];
+  const { lanes, loading, country } = useRegionLanes();
+  const featured = lanes[0];
 
   return (
     <div className="view">
@@ -74,11 +112,11 @@ export function Home() {
         </div>
         <div className="hero-grain" />
         <div className="hero-content">
-          <span className="hero-chip">Curated mix</span>
+          <span className="hero-chip">{featured?.title ?? "Curated mix"}</span>
           <span className="eyebrow">
             <Sparkles size={13} /> Featured orbit
           </span>
-          <h1>{loading ? "Calibrating the sky…" : featured?.row.title ?? "Welcome to ChaosBit"}</h1>
+          <h1>{loading ? "Tuning the receivers…" : featured?.title ?? "Welcome to ChaosBit"}</h1>
           <p>
             {featured?.tracks[0]
               ? `${featured.tracks[0].title} — ${featured.tracks[0].artist}`
@@ -88,7 +126,7 @@ export function Home() {
             <button
               className="pill-btn accent"
               disabled={!featured}
-              onClick={() => featured && playTracks(featured.tracks, 0, featured.row.title)}
+              onClick={() => featured && playTracks(featured.tracks, 0, featured.title)}
             >
               <Play size={15} fill="currentColor" /> Play mix
             </button>
@@ -121,29 +159,35 @@ export function Home() {
       )}
 
       {loading ? (
-        <Section title="Fresh from the catalog" subtitle="Tuning the receivers">
+        <Section title="Loading your feed" subtitle="Tuning the receivers">
           <SkeletonShelf />
         </Section>
+      ) : lanes.length === 0 ? (
+        <Section title="Nothing loaded yet" subtitle="The catalogue did not answer">
+          <div className="empty-state">Couldn't load your feed — check your connection and try again.</div>
+        </Section>
       ) : (
-        rows.map(({ row, tracks }) => (
+        lanes.map((lane) => (
           <Section
-            key={row.id}
-            title={row.title}
-            subtitle={row.subtitle}
+            key={lane.id}
+            title={lane.title}
+            subtitle={lane.subtitle}
             action={
-              <button className="pill-btn ghost" onClick={() => playTracks(tracks, 0, row.title)}>
+              <button className="pill-btn ghost" onClick={() => playTracks(lane.tracks, 0, lane.title)}>
                 <Play size={13} fill="currentColor" /> Play all
               </button>
             }
           >
             <Shelf>
-              {tracks.map((track, i) => (
-                <TrackCard key={`${row.id}-${track.id}`} track={track} tracks={tracks} index={i} />
+              {lane.tracks.map((track, i) => (
+                <TrackCard key={`${lane.id}-${track.id}`} track={track} tracks={lane.tracks} index={i} />
               ))}
             </Shelf>
           </Section>
         ))
       )}
+
+      <TopArtists limit={10} country={country} />
     </div>
   );
 }

@@ -129,7 +129,7 @@ export function Notifications() {
               onClick={() => { setTab("catalogue"); void refreshCatalogue(); }}
             >
               {t("notifications.catalogue")}
-              <span className="tab-pill violet">v2.1</span>
+              <span className="tab-pill violet">{versions[0]?.version ?? ""}</span>
             </button>
             <span className={`tab-underline ${tab}`} />
           </div>

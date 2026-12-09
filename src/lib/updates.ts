@@ -63,23 +63,9 @@ export async function installedVersion(): Promise<string> {
   return typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
 }
 
-function readNumber(key: string): number | null {
-  try {
-    const raw = Number(localStorage.getItem(key));
-    return Number.isFinite(raw) && raw > 0 ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function cleared(): boolean {
-  const at = readNumber(CHECK_STAMP);
-  return at !== null && Date.now() - at < ONE_DAY;
-}
-
-/** True when the app has not looked for an update in the last day. */
+/** Always check: no minimum gap between update checks. */
 export function dueForCheck(): boolean {
-  return !cleared();
+  return true;
 }
 
 export function isOnline(): boolean {
@@ -201,9 +187,8 @@ interface GithubRelease {
  * Asks GitHub for the newest release. Returns null when the app is current,
  * offline, already checked today (unless forced) or the request failed.
  */
-export async function checkForUpdate(force = false): Promise<UpdateInfo | null> {
+export async function checkForUpdate(_force = false): Promise<UpdateInfo | null> {
   if (!isOnline()) return null;
-  if (!force && cleared()) return null;
 
   let release: GithubRelease;
   try {
@@ -271,7 +256,6 @@ export async function downloadAndInstall(
    ------------------------------------------------------------------------- */
 
 const CATALOGUE_KEY = "chaosbit:catalogue:v1";
-const CATALOGUE_TTL = 6 * 60 * 60 * 1000;
 
 export interface CatalogueEntry {
   /** The release tag, shown as the version, e.g. v1.0.7. */
@@ -309,11 +293,9 @@ function writeCatalogueCache(entries: CatalogueEntry[]): void {
   }
 }
 
-/** True when the stored catalogue is older than six hours (or missing). */
+/** Always fetch fresh: cache is used only when offline. */
 export function catalogueDue(): boolean {
-  const cache = readCatalogueCache();
-  if (!cache) return true;
-  return Date.now() - cache.at > CATALOGUE_TTL;
+  return true;
 }
 
 interface GithubReleaseFull extends GithubRelease {

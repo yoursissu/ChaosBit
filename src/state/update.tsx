@@ -10,7 +10,6 @@ import {
   checkForUpdate,
   compareVersions,
   downloadAndInstall,
-  dueForCheck,
   installedVersion,
   postpone,
   readNotice,
@@ -111,7 +110,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       } catch {
         autoCheck = true;
       }
-      if (cancelled || !autoCheck || !dueForCheck()) return;
+      if (cancelled || !autoCheck) return;
       timer = window.setTimeout(() => {
         if (!cancelled) void check();
       }, 2500);

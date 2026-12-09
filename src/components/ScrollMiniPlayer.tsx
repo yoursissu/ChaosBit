@@ -5,7 +5,7 @@ import { useApp, usePlayback } from "../state/store";
 /** Scroll distance that still counts as an accidental nudge. */
 const MIN_SCROLL = 10;
 /** How long the bar stays after the last scroll. */
-const HIDE_DELAY = 1500;
+const HIDE_DELAY = 8000;
 
 function scrollTopOf(target: EventTarget | null): number {
   if (target === document || target === window) return window.scrollY;

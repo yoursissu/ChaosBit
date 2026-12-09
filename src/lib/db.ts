@@ -25,13 +25,14 @@ export interface StoredDownload {
   track: Track;
   blob: Blob;
   savedAt: number;
+  source?: "manual" | "auto";
 }
 
-export async function saveDownload(track: Track): Promise<StoredDownload> {
+export async function saveDownload(track: Track, source: "manual" | "auto" = "manual"): Promise<StoredDownload> {
   const res = await fetch(track.src);
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const blob = await res.blob();
-  const record: StoredDownload = { id: track.id, track, blob, savedAt: Date.now() };
+  const record: StoredDownload = { id: track.id, track, blob, savedAt: Date.now(), source };
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");

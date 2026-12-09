@@ -72,6 +72,10 @@ export interface Settings {
   autoPlay: boolean;
   /** Auto-save played tracks for offline playback. */
   autoCache: boolean;
+  /** Auto-cache on mobile data (off by default). */
+  autoCacheOnMobileData: boolean;
+  /** Storage limit for downloads in MB; null = unlimited. */
+  storageLimitMB: number | null;
   /** Loudness normalization via a dynamics compressor. */
   normalize: boolean;
 }

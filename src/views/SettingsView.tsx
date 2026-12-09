@@ -256,6 +256,38 @@ export function SettingsView() {
           onChange={(v) => updateSettings({ autoCache: v })}
         />
         <Toggle
+          label="Auto-cache on mobile data"
+          hint="Also auto-cache when on a cellular connection. Off by default."
+          checked={settings.autoCacheOnMobileData}
+          onChange={(v) => updateSettings({ autoCacheOnMobileData: v })}
+        />
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Download storage limit</strong>
+            <small>Evict oldest auto-cached tracks when exceeded. Manual downloads are never removed.</small>
+          </span>
+          <select
+            className="pill-btn"
+            value={settings.storageLimitMB == null ? "unlimited" : String(settings.storageLimitMB)}
+            onChange={(e) => {
+              const v = e.target.value;
+              updateSettings({ storageLimitMB: v === "unlimited" ? null : Number(v) });
+            }}
+          >
+            <option value="250">250 MB</option>
+            <option value="500">500 MB</option>
+            <option value="1024">1 GB</option>
+            <option value="2048">2 GB</option>
+            <option value="unlimited">Unlimited</option>
+          </select>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Offline storage used</strong>
+            <small>{Object.values(downloads).reduce((s, d) => s + (d.size || 0), 0) === 0 ? "Nothing saved yet" : `${(Object.values(downloads).reduce((s, d) => s + (d.size || 0), 0) / (1024 * 1024)).toFixed(1)} MB across ${Object.keys(downloads).length} track${Object.keys(downloads).length === 1 ? "" : "s"}`}</small>
+          </span>
+        </div>
+        <Toggle
           label="Loudness normalization"
           hint="Compress dynamic range so tracks play at a similar volume."
           checked={settings.normalize}

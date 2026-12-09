@@ -54,7 +54,18 @@ function TopBar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
+  const [online, setOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const up = () => setOnline(navigator.onLine);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", up);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", up);
+    };
+  }, []);
   const viewKey = `${view.type}-${view.id ?? view.query ?? ""}`;
   const lastViewKey = useRef(viewKey);
 
@@ -117,6 +128,11 @@ function TopBar() {
         <button className="topbar-search-btn" onClick={() => navigate({ type: "search" })} aria-label="Search">
           <Search size={17} />
         </button>
+        {!online && (
+          <span className="pill-btn ghost offline-pill" title="You're offline — playing downloaded music">
+            You're offline — playing downloaded music
+          </span>
+        )}
         <Notifications />
         <button
           className="account-btn"

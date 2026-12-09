@@ -87,7 +87,9 @@ export const DEFAULT_SETTINGS: Settings = {
   sleepMode: "minutes",
   navGlass: 62,
   autoPlay: true,
-  autoCache: false,
+  autoCache: true,
+  autoCacheOnMobileData: false,
+  storageLimitMB: 1024,
   normalize: false,
 };
 
@@ -229,6 +231,9 @@ export interface Toast {
 export interface DownloadEntry {
   url: string;
   track: Track;
+  source: "manual" | "auto";
+  savedAt: number;
+  size: number;
 }
 
 export interface CloudState {
@@ -396,6 +401,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const attemptRef = useRef(0);
   const preResolveGenRef = useRef(0);
   const preResolveTargetRef = useRef<string | null>(null);
+  const autoCacheInFlightRef = useRef<Set<string>>(new Set());
   const mediaErrorRef = useRef<string | null>(null);
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
 
@@ -408,14 +414,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const sleepArmedIndex = useRef(-1);
   const trackStartRef = useRef<number>(Date.now());
   const currentPlayAwardedRef = useRef<boolean>(false);
-  const stateRef = useRef({ queue, index, settings, downloads });
-  stateRef.current = { queue, index, settings, downloads };
-
   const currentTrack = queue[index] ?? null;
   const displayName = account?.name ?? guestName;
   const view = navStack[navStack.length - 1];
 
   const network = useNetwork();
+  const stateRef = useRef({ queue, index, settings, downloads, network });
+  stateRef.current = { queue, index, settings, downloads, network };
   // Per-network quality: Wi-Fi/Ethernet use their own ceiling, mobile data its own.
   const audioTier: Quality =
     network.kind === "cellular"
@@ -646,6 +651,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (track: Track, force = false) => {
       const myAttempt = ++attemptRef.current;
       mediaErrorRef.current = null;
+      if (typeof navigator !== "undefined" && navigator.onLine === false && !stateRef.current.downloads[track.id]) {
+        setPlayback({ state: "error", message: "This song isn’t downloaded — connect to the internet to play it", trackId: track.id });
+        return;
+      }
       engine.prime();
 
       const confirmPlaying = async (timeoutMs: number) => {
@@ -1246,20 +1255,81 @@ export function AppProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const enforceAutoCacheLimits = useCallback(() => {
+    const limitMB = stateRef.current.settings.storageLimitMB;
+    const limitBytes = limitMB == null ? Infinity : limitMB * 1024 * 1024;
+    const MAX_AUTO = 20;
+    // Work on a local copy.
+    let map: Record<string, DownloadEntry> = { ...stateRef.current.downloads };
+    const evictOne = (): boolean => {
+      const auto = Object.values(map)
+        .filter((d) => d.source === "auto")
+        .sort((a, b) => a.savedAt - b.savedAt);
+      if (!auto.length) return false;
+      const total = Object.values(map).reduce((s, d) => s + (d.size || 0), 0);
+      const overCount = auto.length > MAX_AUTO;
+      const overSize = total > limitBytes;
+      if (!overCount && !overSize) return false;
+      const victim = auto[0];
+      if (victim.url) URL.revokeObjectURL(victim.url);
+      delete map[victim.track.id];
+      void deleteDownload(victim.track.id);
+      return true;
+    };
+    let guard = 0;
+    while (guard < 1000 && evictOne()) guard++;
+    setDownloads(map);
+  }, []);
+
   const downloadTrack = useCallback(
-    async (track: Track, silent = false) => {
+    async (track: Track, silent = false, source: "manual" | "auto" = "manual") => {
       if (stateRef.current.downloads[track.id]) return;
+      if (autoCacheInFlightRef.current.has(track.id)) return;
+      // Auto-cache gates.
+      if (source === "auto") {
+        if (!stateRef.current.settings.autoCache) return;
+        if (tierRef.current === "saver") return;
+        const net = stateRef.current.network;
+        if (net.kind === "cellular" && !stateRef.current.settings.autoCacheOnMobileData) return;
+      }
+      autoCacheInFlightRef.current.add(track.id);
+      // Resolve a fresh stream if the track has none.
+      let srcTrack = track;
+      if (!track.src && !track.streamUrl) {
+        try {
+          const stream = await resolveTrackStream(track, false, tierRef.current);
+          srcTrack = { ...track, src: stream.url, streamUrl: stream.url, duration: stream.duration || track.duration };
+        } catch {
+          autoCacheInFlightRef.current.delete(track.id);
+          if (!silent) toast("Download failed — the source blocked the request");
+          return;
+        }
+      } else if (track.streamUrl && !track.src) {
+        srcTrack = { ...track, src: track.streamUrl };
+      }
       if (!silent) toast(`Saving “${track.title}” offline…`);
       try {
-        const record = await saveDownload(track);
+        const record = await saveDownload(srcTrack, source);
         const url = URL.createObjectURL(record.blob);
-        setDownloads((d) => ({ ...d, [track.id]: { url, track } }));
+        setDownloads((d) => ({
+          ...d,
+          [srcTrack.id]: {
+            url,
+            track: srcTrack,
+            source,
+            savedAt: record.savedAt,
+            size: record.blob.size,
+          },
+        }));
+        if (source === "auto") void enforceAutoCacheLimits();
         if (!silent) toast(`Saved offline — ${(record.blob.size / 1048576).toFixed(1)} MB`);
       } catch {
         if (!silent) toast("Download failed — the source blocked the request");
+      } finally {
+        autoCacheInFlightRef.current.delete(track.id);
       }
     },
-    [toast]
+    [toast, enforceAutoCacheLimits]
   );
 
   const removeDownload = useCallback(
@@ -1385,7 +1455,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .then((records) => {
         if (cancelled) return;
         const map: Record<string, DownloadEntry> = {};
-        for (const r of records) map[r.id] = { url: URL.createObjectURL(r.blob), track: r.track };
+        for (const r of records) {
+          const source = (r.source as "manual" | "auto") || "manual";
+          map[r.id] = {
+            url: URL.createObjectURL(r.blob),
+            track: r.track,
+            source,
+            savedAt: r.savedAt || Date.now(),
+            size: r.blob.size,
+          };
+        }
         setDownloads(map);
       })
       .catch(() => undefined);
@@ -1393,16 +1472,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, []);
-
-  // Auto-cache played tracks when enabled.
-  useEffect(() => {
-    if (!settings.autoCache) return;
-    if (playback.state !== "playing") return;
-    const t = currentTrack;
-    if (!t) return;
-    if (stateRef.current.downloads[t.id]) return;
-    void downloadTrack(t, true);
-  }, [playback.state, currentTrack?.id, settings.autoCache, downloadTrack]);
 
   // Keep the screen awake and the AudioContext alive while playing.
   useEffect(() => {
@@ -1437,6 +1506,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       release();
     };
   }, []);
+
+  // Enforce auto-cache limits when storage limit changes.
+  useEffect(() => {
+    enforceAutoCacheLimits();
+  }, [settings.storageLimitMB, enforceAutoCacheLimits]);
 
   // Persist session on queue/index changes (debounced).
   useEffect(() => {
@@ -1770,6 +1844,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const playingNow = engine.getSnapshot().playing;
       if (playingNow) setListenedSeconds((s) => s + 5);
       try {
+        const snap = engine.getSnapshot();
+        const tr = stateRef.current.queue[stateRef.current.index];
+        if (playingNow && tr && !stateRef.current.downloads[tr.id]) {
+          const dur = tr.duration || 0;
+          const time = snap.time || 0;
+          if (time >= 30 || (dur > 0 && time >= dur * 0.9)) {
+            void downloadTrack(tr, true, "auto");
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
         persistSession();
       } catch {
         /* ignore */
@@ -1779,7 +1866,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unsub();
       window.clearInterval(timer);
     };
-  }, []);
+  }, [downloadTrack]);
 
   // lock-screen / hardware media controls
   useEffect(() => {

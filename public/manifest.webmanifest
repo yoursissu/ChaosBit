@@ -19,6 +19,15 @@
   ],
   "lang": "en",
   "dir": "ltr",
+  "shortcuts": [
+    {
+      "name": "Open ChaosBit",
+      "short_name": "Play",
+      "description": "Open the player",
+      "url": "/",
+      "icons": [{ "src": "../icons/icon-96.webp", "sizes": "96x96" }]
+    }
+  ],
   "icons": [
     {
       "src": "../icons/icon-48.webp",

@@ -58,6 +58,8 @@ class AudioEngine {
   private directMode = false;
   private ytContainer: HTMLDivElement | null = null;
   private stereoPanner: StereoPannerNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private normalizeEnabled = false;
   private stereoWidth = 0;
   private bitExact = false;
   private outputSinkId = "";
@@ -179,10 +181,17 @@ class AudioEngine {
 
     this.stereoPanner = ctx.createStereoPanner();
     this.stereoPanner.pan.value = this.stereoWidth;
+    this.compressor = ctx.createDynamicsCompressor();
+    this.compressor.threshold.value = -24;
+    this.compressor.knee.value = 30;
+    this.compressor.ratio.value = this.normalizeEnabled ? 12 : 1;
+    this.compressor.attack.value = 0.003;
+    this.compressor.release.value = 0.25;
     this.preamp.connect(this.bands[0]);
     for (let i = 0; i < this.bands.length - 1; i++) this.bands[i].connect(this.bands[i + 1]);
     this.bands[this.bands.length - 1].connect(this.master);
-    this.master.connect(this.stereoPanner);
+    this.master.connect(this.compressor);
+    this.compressor.connect(this.stereoPanner);
     this.stereoPanner.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
@@ -506,6 +515,20 @@ class AudioEngine {
       this.master.gain.cancelScheduledValues(t);
       this.master.gain.setValueAtTime(this.master.gain.value, t);
       this.master.gain.linearRampToValueAtTime(0.0001, t + ms / 1000);
+    }
+  }
+
+  resumeContext() {
+    if (this.ctx && this.ctx.state === "suspended") {
+      void this.ctx.resume();
+    }
+  }
+
+  setNormalize(on: boolean) {
+    this.normalizeEnabled = on;
+    if (this.compressor) {
+      this.compressor.ratio.value = on ? 12 : 1;
+      this.compressor.threshold.value = on ? -24 : 0;
     }
   }
 

@@ -70,6 +70,10 @@ export interface Settings {
   navGlass: number;
   /** Add similar songs when the queue runs out. */
   autoPlay: boolean;
+  /** Auto-save played tracks for offline playback. */
+  autoCache: boolean;
+  /** Loudness normalization via a dynamics compressor. */
+  normalize: boolean;
 }
 
 export interface AlbumRef {

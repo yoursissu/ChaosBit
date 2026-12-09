@@ -249,6 +249,18 @@ export function SettingsView() {
             </button>
           </div>
         </div>
+        <Toggle
+          label="Auto-cache played songs"
+          hint="Save each played track for offline playback. Uses device storage."
+          checked={settings.autoCache}
+          onChange={(v) => updateSettings({ autoCache: v })}
+        />
+        <Toggle
+          label="Loudness normalization"
+          hint="Compress dynamic range so tracks play at a similar volume."
+          checked={settings.normalize}
+          onChange={(v) => updateSettings({ normalize: v })}
+        />
         <div className="setting-row">
           <span className="setting-text">
             <strong>Audio pipeline</strong>

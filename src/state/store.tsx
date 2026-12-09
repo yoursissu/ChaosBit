@@ -86,6 +86,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sleepMode: "minutes",
   navGlass: 62,
   autoPlay: true,
+  autoCache: false,
+  normalize: false,
 };
 
 export interface PlayEvent {
@@ -1130,19 +1132,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const downloadTrack = useCallback(
-    async (track: Track) => {
-      if (stateRef.current.downloads[track.id]) {
-        toast("Already saved offline");
-        return;
-      }
-      toast(`Saving “${track.title}” offline…`);
+    async (track: Track, silent = false) => {
+      if (stateRef.current.downloads[track.id]) return;
+      if (!silent) toast(`Saving “${track.title}” offline…`);
       try {
         const record = await saveDownload(track);
         const url = URL.createObjectURL(record.blob);
         setDownloads((d) => ({ ...d, [track.id]: { url, track } }));
-        toast(`Saved offline — ${(record.blob.size / 1048576).toFixed(1)} MB`);
+        if (!silent) toast(`Saved offline — ${(record.blob.size / 1048576).toFixed(1)} MB`);
       } catch {
-        toast("Download failed — the source blocked the request");
+        if (!silent) toast("Download failed — the source blocked the request");
       }
     },
     [toast]
@@ -1280,6 +1279,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Auto-cache played tracks when enabled.
+  useEffect(() => {
+    if (!settings.autoCache) return;
+    if (playback.state !== "playing") return;
+    const t = currentTrack;
+    if (!t) return;
+    if (stateRef.current.downloads[t.id]) return;
+    void downloadTrack(t, true);
+  }, [playback.state, currentTrack?.id, settings.autoCache, downloadTrack]);
+
+  // Keep the screen awake and the AudioContext alive while playing.
+  useEffect(() => {
+    let lock: any = null;
+    const acquire = async () => {
+      try {
+        if ("wakeLock" in navigator && engine.getSnapshot().playing) {
+          lock = await (navigator as any).wakeLock.request("screen");
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    const release = () => {
+      try { lock?.release?.(); } catch { /* ignore */ }
+      lock = null;
+    };
+    const unsub = engine.subscribe(() => {
+      if (engine.getSnapshot().playing) void acquire();
+      else release();
+    });
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        engine.resumeContext();
+        if (engine.getSnapshot().playing) void acquire();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      if (typeof unsub === "function") (unsub as () => void)();
+      document.removeEventListener("visibilitychange", onVis);
+      release();
+    };
+  }, []);
+
   // persist library
   useEffect(() => {
     const payload: Persisted = {
@@ -1361,6 +1404,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => engine.setGapless(settings.gapless), [settings.gapless]);
   useEffect(() => engine.setSkipSilence(settings.skipSilence), [settings.skipSilence]);
   useEffect(() => engine.setEq(settings.eqGains, settings.eqEnabled), [settings.eqGains, settings.eqEnabled]);
+  useEffect(() => engine.setNormalize(settings.normalize), [settings.normalize]);
 
   // Resume the last session on launch.
   useEffect(() => {

@@ -5,7 +5,7 @@ import { NotificationsProvider } from "./state/notifications";
 import { UpdateProvider } from "./state/update";
 import { Starfield } from "./components/Starfield";
 import { MobileNav, Sidebar } from "./components/Sidebar";
-import { ScrollMiniPlayer } from "./components/ScrollMiniPlayer";
+
 import { PlayerBar } from "./components/PlayerBar";
 import { NowPlaying } from "./components/NowPlaying";
 import { QueuePanel } from "./components/QueuePanel";
@@ -218,7 +218,6 @@ export default function App() {
 
       <PlayerBar />
       <MobileNav />
-      <ScrollMiniPlayer />
       <NowPlaying />
       <QueuePanel />
       <Equalizer />

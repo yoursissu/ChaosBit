@@ -6119,6 +6119,42 @@ body {
   .mobile-nav button.active svg {
     filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.55));
   }
+
+  /* docked mini-player overlay */
+  .mobile-nav > button {
+    transition: opacity 200ms ease, transform 200ms ease;
+  }
+  .mobile-nav-docked {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 6px;
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 200ms ease, transform 200ms ease;
+    z-index: 2;
+  }
+  .mobile-nav.is-docked .mobile-nav-docked {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  .mobile-nav.is-docked > button {
+    opacity: 0;
+    transform: translateY(-4px);
+    pointer-events: none;
+  }
+  .mobile-nav-docked .sm-home {
+    width: 60px;
+    height: 60px;
+  }
+  .mobile-nav-docked .scroll-mini {
+    height: 60px;
+  }
+
   [data-theme="light"] .mobile-nav {
     background: rgba(255, 255, 255, 0.86);
     border-color: rgba(16, 16, 24, 0.08);

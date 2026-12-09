@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Heart, Home, Music2, Play, Repeat, Repeat1 } from "lucide-react";
+import { Heart, Music2, Play, Repeat, Repeat1 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
 
 /** Scroll distance that still counts as an accidental nudge. */
@@ -24,7 +24,6 @@ export function ScrollMiniPlayer() {
     settings,
     updateSettings,
     setNowPlayingOpen,
-    navigate,
     toggle,
   } = useApp();
   const snap = usePlayback();
@@ -81,10 +80,6 @@ export function ScrollMiniPlayer() {
       aria-hidden={!visible}
       aria-label="Mini player"
     >
-      <button className="sm-home" onClick={() => navigate({ type: "home" })} aria-label="Home">
-        <Home size={18} />
-      </button>
-
       <div className="scroll-mini">
         <button
           className="sm-track"

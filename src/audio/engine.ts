@@ -89,6 +89,8 @@ class AudioEngine {
   };
 
   getSnapshot = (): EngineSnapshot => this.snap;
+  isDirectMode = (): boolean => this.directMode;
+  isContextSuspended = (): boolean => this.ctx?.state === "suspended";
 
   private emit(force = false) {
     const el = this.slots[this.active]?.el;

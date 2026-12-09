@@ -1,0 +1,62 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+
+export type BgAudioControl = {
+  action: "play" | "pause" | "next" | "prev" | "seek";
+  position?: number;
+};
+
+export type BgAudioFocus = { type: "loss" | "transient" | "duck" | "gain" };
+
+let plugin: any = null;
+try {
+  plugin = registerPlugin("BackgroundAudio");
+} catch {
+  plugin = null;
+}
+
+function isNative(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+export async function bgStart(meta: { title: string; artist: string; album?: string; artworkUrl?: string }): Promise<void> {
+  if (!isNative() || !plugin) return;
+  try { await plugin.start(meta); } catch { /* ignore */ }
+}
+
+export async function bgStop(): Promise<void> {
+  if (!isNative() || !plugin) return;
+  try { await plugin.stop(); } catch { /* ignore */ }
+}
+
+export async function bgUpdate(meta: { title: string; artist: string; album?: string; artworkUrl?: string }): Promise<void> {
+  if (!isNative() || !plugin) return;
+  try { await plugin.update(meta); } catch { /* ignore */ }
+}
+
+export async function bgRequestNotificationsPermission(): Promise<boolean> {
+  if (!isNative() || !plugin) return true;
+  try {
+    const r = await plugin.requestPermissions();
+    return r?.notifications === "granted";
+  } catch {
+    return true;
+  }
+}
+
+export function bgAddControlListener(cb: (e: BgAudioControl) => void): () => void {
+  if (!isNative() || !plugin) return () => {};
+  let handle: any = null;
+  plugin.addListener("control", (e: any) => cb(e as BgAudioControl)).then((h: any) => { handle = h; }).catch(() => {});
+  return () => { try { handle?.remove?.(); } catch { /* ignore */ } };
+}
+
+export function bgAddFocusListener(cb: (e: BgAudioFocus) => void): () => void {
+  if (!isNative() || !plugin) return () => {};
+  let handle: any = null;
+  plugin.addListener("audioFocus", (e: any) => cb(e as BgAudioFocus)).then((h: any) => { handle = h; }).catch(() => {});
+  return () => { try { handle?.remove?.(); } catch { /* ignore */ } };
+}

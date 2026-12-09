@@ -28,6 +28,7 @@ import { lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
+import { bgStart, bgStop, bgUpdate, bgRequestNotificationsPermission, bgAddControlListener, bgAddFocusListener } from "../lib/backgroundAudio";
 import {
   adoptSyncCode,
   cloudConfigured,
@@ -372,6 +373,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
   const resumePositionRef = useRef<number>(restoredSession?.time ?? 0);
   const sleepFadedRef = useRef(false);
+  const wasPlayingBeforeFocusRef = useRef(false);
+  const duckedRef = useRef(false);
+  const prevVolumeRef = useRef(0.8);
 
   const unshuffled = useRef<Track[] | null>(null);
   const sleepArmedIndex = useRef(-1);
@@ -1322,6 +1326,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
       release();
     };
   }, []);
+
+  // Native background playback service: keep the process alive, audio focus.
+  useEffect(() => {
+    const offCtrl = bgAddControlListener((e) => {
+      if (e.action === "play") engine.playCurrent();
+      else if (e.action === "pause") engine.pause();
+      else if (e.action === "next") next();
+      else if (e.action === "prev") prev();
+      else if (e.action === "seek" && typeof e.position === "number") engine.seek(e.position);
+    });
+    const offFocus = bgAddFocusListener((e) => {
+      if (e.type === "loss") {
+        // Permanent focus loss (call, other app): pause and remember.
+        wasPlayingBeforeFocusRef.current = engine.getSnapshot().playing;
+        if (engine.getSnapshot().playing) engine.pause();
+      } else if (e.type === "transient") {
+        wasPlayingBeforeFocusRef.current = engine.getSnapshot().playing;
+        if (engine.getSnapshot().playing) engine.pause();
+      } else if (e.type === "duck") {
+        // Transient duck: lower volume briefly.
+        if (!duckedRef.current) {
+          duckedRef.current = true;
+          prevVolumeRef.current = engine.getSnapshot().volume;
+          engine.setVolume(Math.max(0.1, engine.getSnapshot().volume * 0.3));
+        }
+      } else if (e.type === "gain") {
+        if (duckedRef.current) {
+          engine.setVolume(prevVolumeRef.current);
+          duckedRef.current = false;
+        }
+        if (wasPlayingBeforeFocusRef.current) {
+          engine.playCurrent();
+          wasPlayingBeforeFocusRef.current = false;
+        }
+      }
+    });
+    return () => {
+      offCtrl();
+      offFocus();
+    };
+  }, [next, prev]);
+
+  // Track the engine's actual playing state for service lifecycle (pause must stop service).
+  const [enginePlaying, setEnginePlaying] = useState(engine.getSnapshot().playing);
+  useEffect(() => {
+    const unsub = engine.subscribe(() => setEnginePlaying(engine.getSnapshot().playing));
+    return () => { if (typeof unsub === "function") (unsub as () => void)(); };
+  }, []);
+
+  // Start/stop the native foreground service with actual playback state.
+  useEffect(() => {
+    if (enginePlaying && currentTrack) {
+      void bgRequestNotificationsPermission();
+      void bgStart({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artworkUrl: currentTrack.artwork,
+      });
+    } else {
+      void bgStop();
+    }
+  }, [enginePlaying, currentTrack?.id]);
+
+  useEffect(() => {
+    if (enginePlaying && currentTrack) {
+      void bgUpdate({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artworkUrl: currentTrack.artwork,
+      });
+    }
+  }, [currentTrack?.id, enginePlaying]);
+
+  // Keep audio playing when backgrounded/screen locked: never pause. If the
+  // AudioContext is suspended by the OS, fall back to the plain <audio> direct
+  // path while backgrounded and restore the graph path on foreground return,
+  // without restarting the current track.
+  const bgSwitchedToDirectRef = useRef(false);
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "hidden") {
+        if (engine.getSnapshot().playing && !engine.isDirectMode() && engine.isContextSuspended()) {
+          const t = engine.getSnapshot().time;
+          const track = currentTrack;
+          if (track) {
+            bgSwitchedToDirectRef.current = true;
+            void engine.playDirect(track).then(() => { try { engine.seek(t); } catch { /* ignore */ } });
+          }
+        }
+      } else {
+        if (bgSwitchedToDirectRef.current) {
+          bgSwitchedToDirectRef.current = false;
+          const t = engine.getSnapshot().time;
+          const track = currentTrack;
+          if (track) {
+            void engine.play(track).then(() => { try { engine.seek(t); } catch { /* ignore */ } });
+          }
+        } else {
+          engine.resumeContext();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [currentTrack]);
 
   // persist library
   useEffect(() => {

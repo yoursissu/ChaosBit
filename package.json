@@ -1,1 +1,36 @@
-ewogICJuYW1lIjogImNoYW9zYml0IiwKICAicHJpdmF0ZSI6IHRydWUsCiAgInZlcnNpb24iOiAiMS4yLjMiLAogICJ0eXBlIjogIm1vZHVsZSIsCiAgImRlc2NyaXB0aW9uIjogIkNoYW9zQml0IOKAlCBhIGNvc21pYyBtdXNpYyBzdHJlYW1pbmcgZXhwZXJpZW5jZSIsCiAgInNjcmlwdHMiOiB7CiAgICAiZGV2IjogInZpdGUiLAogICAgImJ1aWxkIjogInRzYyAtYiAmJiB2aXRlIGJ1aWxkIiwKICAgICJwcmV2aWV3IjogInZpdGUgcHJldmlldyIKICB9LAogICJkZXBlbmRlbmNpZXMiOiB7CiAgICAiQGNhcGFjaXRvci9hbmRyb2lkIjogIl45LjEuMSIsCiAgICAiQGNhcGFjaXRvci9hcHAiOiAiXjkuMC4yIiwKICAgICJAY2FwYWNpdG9yL2Jyb3dzZXIiOiAiXjkuMC4yIiwKICAgICJAY2FwYWNpdG9yL2NsaSI6ICJeOS4xLjEiLAogICAgIkBjYXBhY2l0b3IvY29yZSI6ICJeOS4xLjEiLAogICAgIkBjYXBhY2l0b3IvZmlsZXN5c3RlbSI6ICJeOS4wLjAiLAogICAgIkBjYXBhY2l0b3Ivc3BsYXNoLXNjcmVlbiI6ICJeOS4wLjIiLAogICAgIkBjYXBhd2Vzb21lLXRlYW0vY2FwYWNpdG9yLWZpbGUtb3BlbmVyIjogIl44LjEuMSIsCiAgICAibHVjaWRlLXJlYWN0IjogIl4wLjQ2OS4wIiwKICAgICJyZWFjdCI6ICJeMTguMy4xIiwKICAgICJyZWFjdC1kb20iOiAiXjE4LjMuMSIKICB9LAogICJkZXZEZXBlbmRlbmNpZXMiOiB7CiAgICAiQHR5cGVzL3JlYWN0IjogIl4xOC4zLjEyIiwKICAgICJAdHlwZXMvcmVhY3QtZG9tIjogIl4xOC4zLjEiLAogICAgIkB2aXRlanMvcGx1Z2luLXJlYWN0IjogIl40LjMuNCIsCiAgICAidHlwZXNjcmlwdCI6ICJeNS42LjMiLAogICAgInZpdGUiOiAiXjUuNC4xMSIKICB9LAogICJhbGxvd1NjcmlwdHMiOiB7CiAgICAiZXNidWlsZEAwLjIxLjUiOiB0cnVlCiAgfQp9Cgo=
+{
+  "name": "chaosbit",
+  "private": true,
+  "version": "1.2.3",
+  "type": "module",
+  "description": "ChaosBit — a cosmic music streaming experience",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/splash-screen": "^9.0.2",
+    "@capawesome-team/capacitor-file-opener": "^8.1.1",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
+}
+

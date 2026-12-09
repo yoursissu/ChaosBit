@@ -1675,6 +1675,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [enginePlaying, currentTrack?.id]);
 
   useEffect(() => {
+    void (async () => {
+      try {
+        const { Capacitor } = await import("@capacitor/core");
+        if (!Capacitor.isNativePlatform()) return;
+        const { bgGetAutoplay } = await import("../lib/backgroundAudio");
+        const ap = await bgGetAutoplay();
+        if (!ap) return;
+        const { queue: q, index: i } = stateRef.current;
+        if (!q.length) return;
+        startAt(q, i);
+      } catch {
+        /* ignore */
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (enginePlaying && currentTrack) {
       void bgUpdate({
         title: currentTrack.title,

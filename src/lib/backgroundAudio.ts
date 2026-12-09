@@ -54,6 +54,16 @@ export function bgAddControlListener(cb: (e: BgAudioControl) => void): () => voi
   return () => { try { handle?.remove?.(); } catch { /* ignore */ } };
 }
 
+export async function bgGetAutoplay(): Promise<boolean> {
+  if (!isNative() || !plugin) return false;
+  try {
+    const r = await plugin.getAutoplay();
+    return !!r?.autoplay;
+  } catch {
+    return false;
+  }
+}
+
 export function bgAddFocusListener(cb: (e: BgAudioFocus) => void): () => void {
   if (!isNative() || !plugin) return () => {};
   let handle: any = null;

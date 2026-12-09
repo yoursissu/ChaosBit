@@ -6,6 +6,10 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.widget.RemoteViews;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
@@ -45,6 +49,7 @@ public class PlaybackService extends android.app.Service {
     public static final String ACTION_PLAY = "com.chaosbit.music.action.PLAY";
     public static final String ACTION_PAUSE = "com.chaosbit.music.action.PAUSE";
     public static final String ACTION_NEXT = "com.chaosbit.music.action.NEXT";
+    public static final String ACTION_PREV = "com.chaosbit.music.action.PREV";
 
     private static final String CHANNEL_ID = "chaosbit_playback";
     private static final int NOTIF_ID = 1001;
@@ -58,6 +63,7 @@ public class PlaybackService extends android.app.Service {
     private String artist = "";
     private String album = "";
     private String artworkUrl = "";
+    private boolean isPlaying = false;
 
     @Override
     public void onCreate() {
@@ -67,9 +73,9 @@ public class PlaybackService extends android.app.Service {
         mediaSession = new MediaSessionCompat(this, "ChaosBit");
         mediaSession.setCallback(new MediaSessionCompat.Callback() {
             @Override
-            public void onPlay() { notifyControl("play"); updatePlaybackState(true); }
+            public void onPlay() { isPlaying = true; notifyControl("play"); updatePlaybackState(true); saveWidgetState(); updateWidgets(); }
             @Override
-            public void onPause() { notifyControl("pause"); updatePlaybackState(false); }
+            public void onPause() { isPlaying = false; notifyControl("pause"); updatePlaybackState(false); saveWidgetState(); updateWidgets(); }
             @Override
             public void onSkipToNext() { notifyControl("next"); }
             @Override
@@ -89,14 +95,19 @@ public class PlaybackService extends android.app.Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) return START_STICKY;
         String action = intent.getAction();
-        if (ACTION_PLAY.equals(action)) { notifyControl("play"); updatePlaybackState(true); return START_STICKY; }
-        if (ACTION_PAUSE.equals(action)) { notifyControl("pause"); updatePlaybackState(false); return START_STICKY; }
+        if (ACTION_PLAY.equals(action)) { isPlaying = true; notifyControl("play"); updatePlaybackState(true); saveWidgetState(); updateWidgets(); return START_STICKY; }
+        if (ACTION_PAUSE.equals(action)) { isPlaying = false; notifyControl("pause"); updatePlaybackState(false); saveWidgetState(); updateWidgets(); return START_STICKY; }
         if (ACTION_NEXT.equals(action)) { notifyControl("next"); return START_STICKY; }
+        if (ACTION_PREV.equals(action)) { notifyControl("prev"); return START_STICKY; }
         if (ACTION_STOP.equals(action)) {
+            isPlaying = false;
             abandonFocus();
             stopForeground(STOP_FOREGROUND_REMOVE);
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             mediaSession.setActive(false);
+            saveWidgetState();
+            setServiceRunning(false);
+            updateWidgets();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -112,6 +123,8 @@ public class PlaybackService extends android.app.Service {
             if (ACTION_START.equals(action)) {
                 requestFocus();
                 if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+                isPlaying = true;
+                setServiceRunning(true);
             }
             // Post notification (foreground) on main thread not strictly needed; do here.
             Notification n = buildNotification();
@@ -120,6 +133,8 @@ public class PlaybackService extends android.app.Service {
             } catch (Exception e) {
                 Log.w("ChaosBit", "startForeground failed: " + e.getMessage());
             }
+            saveWidgetState();
+            updateWidgets();
             // Load artwork async and refresh.
             if (!artworkUrl.isEmpty()) {
                 final String url = artworkUrl;
@@ -127,10 +142,12 @@ public class PlaybackService extends android.app.Service {
                     Bitmap bmp = loadBitmap(url);
                     if (bmp != null) {
                         artworkBitmap = bmp;
+                        saveArtworkBitmap(bmp);
                         try {
                             Notification n2 = buildNotification();
                             NotificationManagerCompat.from(this).notify(NOTIF_ID, n2);
                         } catch (Exception ignored) {}
+                        updateWidgets();
                     }
                 }).start();
             }
@@ -199,6 +216,8 @@ public class PlaybackService extends android.app.Service {
         try {
             NotificationManagerCompat.from(this).notify(NOTIF_ID, buildNotification());
         } catch (Exception ignored) {}
+        saveWidgetState();
+        updateWidgets();
     }
 
     private void requestFocus() {
@@ -291,6 +310,107 @@ public class PlaybackService extends android.app.Service {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private SharedPreferences widgetPrefs() {
+        return getSharedPreferences("chaosbit_widget", Context.MODE_PRIVATE);
+    }
+
+    private void saveWidgetState() {
+        SharedPreferences sp = widgetPrefs();
+        sp.edit()
+            .putString("title", title)
+            .putString("artist", artist)
+            .putString("artwork", artworkUrl)
+            .putBoolean("playing", isPlaying)
+            .apply();
+    }
+
+    private void setServiceRunning(boolean running) {
+        widgetPrefs().edit().putBoolean("service_running", running).apply();
+    }
+
+    private void saveArtworkBitmap(Bitmap bmp) {
+        try {
+            java.io.File f = new java.io.File(getCacheDir(), "chaosbit_widget_art.png");
+            java.io.FileOutputStream os = new java.io.FileOutputStream(f);
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+            os.close();
+        } catch (Exception ignored) {}
+    }
+
+    private void updateWidgets() {
+        try {
+            AppWidgetManager mgr = AppWidgetManager.getInstance(this);
+            ComponentName cn = new ComponentName(this, ChaosBitWidgetProvider.class);
+            int[] ids = mgr.getAppWidgetIds(cn);
+            if (ids == null || ids.length == 0) return;
+            for (int id : ids) {
+                RemoteViews rv = buildWidgetRemoteViews();
+                mgr.updateAppWidget(id, rv);
+            }
+        } catch (Exception e) {
+            Log.w("ChaosBit", "updateWidgets failed: " + e.getMessage());
+        }
+    }
+
+    private RemoteViews buildWidgetRemoteViews() {
+        RemoteViews rv = new RemoteViews(getPackageName(), com.chaosbit.music.R.layout.chaosbit_widget);
+        rv.setTextViewText(com.chaosbit.music.R.id.widget_title, title.isEmpty() ? "ChaosBit" : title);
+        rv.setTextViewText(com.chaosbit.music.R.id.widget_artist, artist == null ? "" : artist);
+        int playIcon = isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play;
+        rv.setImageViewResource(com.chaosbit.music.R.id.widget_play, playIcon);
+        if (artworkBitmap != null) {
+            rv.setImageViewBitmap(com.chaosbit.music.R.id.widget_art, artworkBitmap);
+        } else {
+            try {
+                java.io.File f = new java.io.File(getCacheDir(), "chaosbit_widget_art.png");
+                if (f.exists()) {
+                    Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+                    if (bmp != null) rv.setImageViewBitmap(com.chaosbit.music.R.id.widget_art, bmp);
+                    else rv.setImageViewResource(com.chaosbit.music.R.id.widget_art, com.chaosbit.music.R.mipmap.ic_launcher);
+                } else {
+                    rv.setImageViewResource(com.chaosbit.music.R.id.widget_art, com.chaosbit.music.R.mipmap.ic_launcher);
+                }
+            } catch (Exception ignored) {
+                rv.setImageViewResource(com.chaosbit.music.R.id.widget_art, com.chaosbit.music.R.mipmap.ic_launcher);
+            }
+        }
+        android.content.Intent open = new android.content.Intent(this, MainActivity.class);
+        open.setFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        android.app.PendingIntent openPI = android.app.PendingIntent.getActivity(this, 0, open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        rv.setOnClickPendingIntent(com.chaosbit.music.R.id.widget_root, openPI);
+
+        boolean running = widgetPrefs().getBoolean("service_running", false);
+        android.app.PendingIntent playPI;
+        if (running) {
+            android.content.Intent i = new android.content.Intent(this, PlaybackService.class);
+            i.setAction(isPlaying ? ACTION_PAUSE : ACTION_PLAY);
+            playPI = android.app.PendingIntent.getService(this, 10, i,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        } else {
+            android.content.Intent i = new android.content.Intent(this, MainActivity.class);
+            i.setFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            i.putExtra("chaosbit:autoplay", true);
+            playPI = android.app.PendingIntent.getActivity(this, 10, i,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        }
+        rv.setOnClickPendingIntent(com.chaosbit.music.R.id.widget_play, playPI);
+
+        android.content.Intent nextI = new android.content.Intent(this, PlaybackService.class);
+        nextI.setAction(ACTION_NEXT);
+        android.app.PendingIntent nextPI = android.app.PendingIntent.getService(this, 11, nextI,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        rv.setOnClickPendingIntent(com.chaosbit.music.R.id.widget_next, nextPI);
+
+        android.content.Intent prevI = new android.content.Intent(this, PlaybackService.class);
+        prevI.setAction(ACTION_PREV);
+        android.app.PendingIntent prevPI = android.app.PendingIntent.getService(this, 12, prevI,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 23 ? android.app.PendingIntent.FLAG_IMMUTABLE : 0));
+        rv.setOnClickPendingIntent(com.chaosbit.music.R.id.widget_prev, prevPI);
+
+        return rv;
     }
 
     @Override

@@ -16,7 +16,7 @@ import android.content.Context;
         }
 )
 public class BackgroundAudioPlugin extends Plugin {
-
+    public static boolean autoplayRequested = false;
     private static BackgroundAudioPlugin instance;
 
     @Override
@@ -55,6 +55,15 @@ public class BackgroundAudioPlugin extends Plugin {
         i.setAction(PlaybackService.ACTION_STOP);
         getContext().startService(i);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void getAutoplay(PluginCall call) {
+        boolean v = autoplayRequested;
+        autoplayRequested = false;
+        com.getcapacitor.JSObject ret = new com.getcapacitor.JSObject();
+        ret.put("autoplay", v);
+        call.resolve(ret);
     }
 
     @PluginMethod

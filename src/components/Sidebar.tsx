@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   Home,
   Search,
   Compass,
   Library,
   Heart,
-  Music2,
-  Play,
-  Repeat,
-  Repeat1,
   CloudDownload,
   Activity,
   FolderOpen,
@@ -18,7 +14,7 @@ import {
   ListMusic,
   Download,
 } from "lucide-react";
-import { useApp, usePlayback } from "../state/store";
+import { useApp } from "../state/store";
 import { useInstallPrompt } from "../lib/install";
 import { Wordmark } from "./Logo";
 
@@ -204,55 +200,10 @@ export function Sidebar() {
 }
 
 export function MobileNav() {
-  const {
-    view,
-    navigate,
-    currentTrack,
-    toggleLike,
-    isLiked,
-    settings,
-    updateSettings,
-    setNowPlayingOpen,
-    toggle,
-  } = useApp();
-  const snap = usePlayback();
-  const [clusterVisible, setClusterVisible] = useState(false);
-
-  useEffect(() => {
-    let lastTop = 0;
-    let accumulated = 0;
-    let hideTimer = 0;
-    const onScroll = (event: Event) => {
-      const target = event.target;
-      const top =
-        target === document || target === window
-          ? window.scrollY
-          : target instanceof Element
-          ? target.scrollTop
-          : 0;
-      accumulated += Math.abs(top - lastTop);
-      lastTop = top;
-      if (accumulated < 10) return;
-      accumulated = 0;
-      setClusterVisible(true);
-      window.clearTimeout(hideTimer);
-      hideTimer = window.setTimeout(() => setClusterVisible(false), 1500);
-    };
-    document.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("scroll", onScroll, true);
-      window.clearTimeout(hideTimer);
-    };
-  }, []);
-
-  const liked = currentTrack ? isLiked(currentTrack) : false;
-  const repeat = settings.repeat;
-  const cycleRepeat = () => {
-    updateSettings({ repeat: repeat === "off" ? "all" : repeat === "all" ? "one" : "off" });
-  };
+  const { view, navigate } = useApp();
 
   return (
-    <nav className={`mobile-nav ${clusterVisible ? "cluster-visible" : ""}`}>
+    <nav className="mobile-nav">
       {NAV.map((item) => (
         <button
           key={item.type}
@@ -263,53 +214,6 @@ export function MobileNav() {
           <span>{item.label}</span>
         </button>
       ))}
-
-      {clusterVisible && (
-        <div className="np-cluster" aria-label="Mini player">
-          <button
-            className="np-cluster-track"
-            onClick={() => setNowPlayingOpen(true)}
-            aria-label={currentTrack ? `Open now playing: ${currentTrack.title}` : "Open now playing"}
-          >
-            <span className="np-cluster-art">
-              {currentTrack?.artwork ? <img src={currentTrack.artwork} alt="" /> : <Music2 size={14} />}
-            </span>
-            <span className="np-cluster-text">
-              <span className="np-cluster-title">{currentTrack?.title ?? "Nothing playing"}</span>
-              <span className="np-cluster-artist">{currentTrack?.artist ?? "Pick a track to start"}</span>
-            </span>
-          </button>
-
-          {currentTrack ? (
-            <>
-              <button
-                className={`np-cluster-icon np-cluster-like ${liked ? "liked" : ""}`}
-                onClick={() => toggleLike(currentTrack)}
-                aria-label={liked ? "Unlike track" : "Like track"}
-                aria-pressed={liked}
-              >
-                <Heart size={16} fill={liked ? "currentColor" : "none"} />
-              </button>
-              <button
-                className={`np-cluster-icon np-cluster-repeat ${repeat !== "off" ? "on" : ""}`}
-                onClick={cycleRepeat}
-                aria-label={`Repeat: ${repeat}`}
-                title={`Repeat: ${repeat}`}
-              >
-                {repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
-              </button>
-            </>
-          ) : (
-            <button
-              className="np-cluster-icon np-cluster-play"
-              onClick={toggle}
-              aria-label={snap.playing ? "Pause" : "Play"}
-            >
-              <Play size={16} fill="currentColor" />
-            </button>
-          )}
-        </div>
-      )}
     </nav>
   );
 }

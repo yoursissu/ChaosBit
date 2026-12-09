@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   Cloud,
@@ -22,7 +22,7 @@ import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
-import { getLastPlaybackDiagnostic } from "../lib/streams";
+import { clearInstanceHealth, getInstanceHealth, getCustomPipedInstance, getLastResolveDiagnostic, setCustomPipedInstance } from "../lib/streams";
 import { redirectUrl } from "../lib/auth";
 import {
   listSources,
@@ -115,9 +115,14 @@ export function SettingsView() {
     }
   });
   const [sources, setSources] = useState<Source[]>(() => listSources());
+  const [customPiped, setCustomPiped] = useState(() => getCustomPipedInstance());
+  const [serverStatus, setServerStatus] = useState(() => getInstanceHealth());
   const [srcForm, setSrcForm] = useState<Partial<Source> | null>(null);
   const [srcBusy, setSrcBusy] = useState<string | null>(null);
   const { canInstall, installed, promptInstall } = useInstallPrompt();
+  useEffect(() => {
+    setServerStatus(getInstanceHealth());
+  }, []);
 
   const applySleep = (minutes: number | null, mode: "minutes" | "track" = "minutes") => {
     setSleepTimer(minutes, mode);
@@ -780,22 +785,66 @@ export function SettingsView() {
       </section>
 
       <section className="settings-card">
+        <h2>Song servers (advanced)</h2>
+        <label className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <span className="setting-text">
+            <strong>Custom Piped instance URL</strong>
+            <em>When set, this server is tried first. Leave empty for automatic.</em>
+          </span>
+          <input
+            className="input"
+            type="url"
+            value={customPiped}
+            placeholder="https://pipedapi.example.com"
+            onChange={(e) => setCustomPiped(e.target.value)}
+            onBlur={() => {
+              const ok = setCustomPipedInstance(customPiped);
+              if (!ok) toast("Invalid instance URL");
+              setServerStatus(getInstanceHealth());
+            }}
+          />
+        </label>
+        <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <span className="setting-text">
+            <strong>Server status</strong>
+            <em>Green = healthy, red = failed (5 minute cooldown)</em>
+          </span>
+          <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 12 }}>
+            {serverStatus.map((s) => (
+              <li key={s.instance} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "4px 0" }}>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.instance}</span>
+                <span>
+                  search{" "}
+                  <span style={{ color: s.health.search.ok === false ? "#ff4d6d" : s.health.search.ok === true ? "#22c55e" : "#9ca3af" }}>●</span>
+                  {" "}streams{" "}
+                  <span style={{ color: s.health.streams.ok === false ? "#ff4d6d" : s.health.streams.ok === true ? "#22c55e" : "#9ca3af" }}>●</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <button className="pill-btn" onClick={() => { clearInstanceHealth(); setServerStatus(getInstanceHealth()); toast("Server health reset"); }}>
+            Reset server health
+          </button>
+        </div>
+      </section>
+
+      <section className="settings-card">
         <h2>Playback diagnostics (debug)</h2>
         <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
           <span className="setting-text">
-            <strong>Last stage</strong>
+            <strong>Last resolve</strong>
             <em>
               {(() => {
-                const d = getLastPlaybackDiagnostic();
+                const d = getLastResolveDiagnostic();
                 if (!d) return "No diagnostic recorded yet";
-                return `${d.stage} · ${new Date(d.at).toLocaleTimeString()}`;
+                return `${d.source} · ${new Date(d.finishedAt).toLocaleTimeString()}`;
               })()}
             </em>
           </span>
           <pre style={{ fontSize: 11, whiteSpace: "pre-wrap", margin: 0 }}>
             {(() => {
-              const d = getLastPlaybackDiagnostic();
-              return d ? JSON.stringify(d.detail, null, 2) : "";
+              const d = getLastResolveDiagnostic();
+              return d ? JSON.stringify(d, null, 2) : "";
             })()}
           </pre>
         </div>

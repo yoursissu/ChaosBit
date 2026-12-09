@@ -17,7 +17,7 @@ import { useNetwork, type NetworkState } from "../lib/network";
 import { lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
-import { clearStreamCache, resolveTrackStream } from "../lib/streams";
+import { clearInstanceHealth, clearStreamCache, resolveTrackStream } from "../lib/streams";
 import {
   adoptSyncCode,
   cloudConfigured,
@@ -584,6 +584,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const track = q[i];
     if (!track) return;
     clearStreamCache(track.id);
+    clearInstanceHealth();
     void playResolved(track, true);
   }, [playResolved]);
 

@@ -1,19 +1,21 @@
 import type { Track } from "../types";
 
-/**
- * Full-length audio resolution through Piped.
- */
-
-const INSTANCE_KEY = "chaosbit:piped:instance";
-const VIDEO_CACHE_KEY = "chaosbit:piped:videos:v1";
-const HEALTH_CACHE_KEY = "chaosbit:piped:health:v1";
 const REQUEST_TIMEOUT_MS = 15000;
 const STREAM_TTL_MS = 20 * 60 * 1000;
-const BACKOFF_MS = [0, 500, 1500];
-const HEALTH_TTL_MS = 5 * 60 * 1000;
-const HEALTH_TIMEOUT_MS = 3000;
+const HEALTH_COOLDOWN_MS = 5 * 60 * 1000;
+const INSTANCE_LIST_TTL_MS = 24 * 60 * 60 * 1000;
+const BACKOFF_MS = [300, 700];
+const STREAM_PROBE_TIMEOUT_MS = 10000;
 
-/** Well-known public Piped instances (official list). */
+const CUSTOM_INSTANCE_KEY = "chaosbit:piped:custom";
+const VIDEO_CACHE_KEY = "chaosbit:piped:videos:v1";
+const HEALTH_CACHE_KEY = "chaosbit:piped:health:v2";
+const PIPED_LIST_KEY = "chaosbit:piped:instances:v1";
+const INVIDIOUS_LIST_KEY = "chaosbit:invidious:instances:v1";
+const RESOLVE_DIAG_KEY = "chaosbit:playback:resolve-diag:v2";
+const LAST_VIDEO_KEY = "chaosbit:piped:last-video";
+const ROTATION_KEY = "chaosbit:piped:rotation";
+
 export const PIPED_INSTANCES = [
   "https://pipedapi.kavin.rocks",
   "https://pipedapi.leptons.xyz",
@@ -32,6 +34,7 @@ export const PIPED_INSTANCES = [
   "https://pipedapi.orangenet.cc",
 ];
 
+
 export interface TrackStream {
   url: string;
   videoId: string;
@@ -39,60 +42,324 @@ export interface TrackStream {
   bitrate: number;
   mimeType: string;
   instance: string;
+  source: "piped" | "invidious";
 }
 
-export function pipedInstances(): string[] {
-  let saved = "";
+export interface ResolveAttempt {
+  stage: string;
+  instance: string;
+  status?: number;
+  error?: string;
+  ok: boolean;
+  at: number;
+}
+
+export interface ResolveDiagnostic {
+  trackId: string;
+  title: string;
+  artist: string;
+  startedAt: number;
+  finishedAt: number;
+  source: "piped" | "invidious" | "none";
+  videoId?: string;
+  streamUrl?: string;
+  attempts: ResolveAttempt[];
+  error?: string;
+}
+
+export interface StageHealth {
+  ok: boolean | null;
+  at: number;
+  ms?: number;
+  status?: number;
+  error?: string;
+}
+
+export interface InstanceHealth {
+  search: StageHealth;
+  streams: StageHealth;
+  cooldownUntil: number;
+  lastGood: number;
+}
+
+export interface InstanceStatus {
+  instance: string;
+  source: "piped" | "invidious";
+  health: InstanceHealth;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function readJson<T>(key: string, fallback: T): T {
   try {
-    saved = localStorage.getItem(INSTANCE_KEY) ?? "";
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
-    /* storage blocked */
+    return fallback;
   }
-  const list = saved ? [saved, ...PIPED_INSTANCES] : [...PIPED_INSTANCES];
-  return [...new Set(list.map((i) => i.replace(/\/+$/, "")).filter(Boolean))];
 }
 
-export function setPipedInstance(url: string) {
+function writeJson(key: string, value: unknown): void {
   try {
-    localStorage.setItem(INSTANCE_KEY, url.trim().replace(/\/+$/, ""));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     /* ignore */
   }
-  streamCache.clear();
 }
-
-const streamCache = new Map<string, { stream: TrackStream; at: number }>();
 
 function fingerprint(track: Pick<Track, "title" | "artist">): string {
   return `${track.artist} ${track.title}`.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function readVideoCache(): Record<string, { id: string; at: number }> {
+// ---------- instance lists ----------
+
+function readCachedList(key: string): string[] | null {
+  const cached = readJson<{ at: number; list: string[] } | null>(key, null);
+  if (!cached) return null;
+  if (Date.now() - cached.at > INSTANCE_LIST_TTL_MS) return null;
+  return cached.list;
+}
+
+function cacheList(key: string, list: string[]): void {
+  writeJson(key, { at: Date.now(), list });
+}
+
+async function fetchPipedInstanceList(): Promise<string[]> {
+  const cached = readCachedList(PIPED_LIST_KEY);
+  if (cached && cached.length) return cached;
   try {
-    return JSON.parse(localStorage.getItem(VIDEO_CACHE_KEY) ?? "{}") as Record<string, { id: string; at: number }>;
+    const res = await fetch("https://raw.githubusercontent.com/TeamPiped/documentation/main/content/docs/public-instances/index.md", {
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const urls = Array.from(text.matchAll(/https?:\/\/[^\s)"']+/g))
+      .map((m) => normalizeUrl(m[0]))
+      .filter((u) => /piped/i.test(u) && /(api|pipedapi|piped-api)/i.test(u));
+    const list = [...new Set(urls)];
+    if (list.length) {
+      cacheList(PIPED_LIST_KEY, list);
+      return list;
+    }
+    throw new Error("No Piped instances parsed");
   } catch {
-    return {};
+    return [];
   }
 }
 
-function saveVideoId(track: Pick<Track, "title" | "artist">, id: string) {
+async function fetchInvidiousInstanceList(): Promise<string[]> {
+  const cached = readCachedList(INVIDIOUS_LIST_KEY);
+  if (cached && cached.length) return cached;
+  try {
+    const res = await fetch("https://api.invidious.io/instances.json", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as Array<[string, any]>;
+    const list = data
+      .filter(([, info]) => {
+        if (!info || !info.api) return false;
+        const monitor = info.monitor || {};
+        if (monitor.down) return false;
+        const uptime = typeof monitor.uptime === "number" ? monitor.uptime : 0;
+        if (uptime < 95) return false;
+        return true;
+      })
+      .map(([, info]) => normalizeUrl(info.uri || ""))
+      .filter(Boolean);
+    const unique = [...new Set(list)];
+    if (unique.length) {
+      cacheList(INVIDIOUS_LIST_KEY, unique);
+      return unique;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function getCustomPipedInstance(): string {
+  try {
+    return normalizeUrl(localStorage.getItem(CUSTOM_INSTANCE_KEY) ?? "");
+  } catch {
+    return "";
+  }
+}
+
+export function setCustomPipedInstance(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    try {
+      localStorage.removeItem(CUSTOM_INSTANCE_KEY);
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    localStorage.setItem(CUSTOM_INSTANCE_KEY, normalizeUrl(trimmed));
+  } catch {
+    /* ignore */
+  }
+  return true;
+}
+
+export function pipedInstances(): string[] {
+  const custom = getCustomPipedInstance();
+  const cachedLive = readCachedList(PIPED_LIST_KEY);
+  const base = cachedLive && cachedLive.length ? cachedLive : PIPED_INSTANCES;
+  const list = custom ? [custom, ...base] : [...base];
+  // Always keep bundled instances available as fallback.
+  list.push(...PIPED_INSTANCES);
+  return [...new Set(list.map(normalizeUrl).filter(Boolean))];
+}
+
+function invidiousInstancesSync(): string[] {
+  const cached = readCachedList(INVIDIOUS_LIST_KEY);
+  return cached && cached.length ? cached : [];
+}
+
+export async function getPipedInstanceList(): Promise<string[]> {
+  const live = await fetchPipedInstanceList();
+  const custom = getCustomPipedInstance();
+  const base = live.length ? live : PIPED_INSTANCES;
+  const list = custom ? [custom, ...base, ...PIPED_INSTANCES] : [...base, ...PIPED_INSTANCES];
+  return [...new Set(list.map(normalizeUrl).filter(Boolean))];
+}
+
+export async function getInvidiousInstanceList(): Promise<string[]> {
+  const live = await fetchInvidiousInstanceList();
+  return [...new Set(live.map(normalizeUrl).filter(Boolean))];
+}
+
+// ---------- health store ----------
+
+function defaultHealth(): InstanceHealth {
+  return {
+    search: { ok: null, at: 0 },
+    streams: { ok: null, at: 0 },
+    cooldownUntil: 0,
+    lastGood: 0,
+  };
+}
+
+function readHealthStore(): Record<string, InstanceHealth> {
+  return readJson<Record<string, InstanceHealth>>(HEALTH_CACHE_KEY, {});
+}
+
+function writeHealthStore(store: Record<string, InstanceHealth>): void {
+  writeJson(HEALTH_CACHE_KEY, store);
+}
+
+function getHealth(instance: string): InstanceHealth {
+  const store = readHealthStore();
+  return store[instance] || defaultHealth();
+}
+
+function setHealth(instance: string, stage: "search" | "streams", ok: boolean, detail: { status?: number; error?: string; ms?: number }): void {
+  const store = readHealthStore();
+  const current = store[instance] || defaultHealth();
+  const now = Date.now();
+  const stageHealth: StageHealth = {
+    ok,
+    at: now,
+    status: detail.status,
+    error: detail.error,
+    ms: detail.ms,
+  };
+  if (stage === "search") current.search = stageHealth;
+  else current.streams = stageHealth;
+  if (!ok) {
+    current.cooldownUntil = now + HEALTH_COOLDOWN_MS;
+  } else {
+    current.cooldownUntil = 0;
+    current.lastGood = now;
+  }
+  store[instance] = current;
+  writeHealthStore(store);
+}
+
+export function clearInstanceHealth(): void {
+  try {
+    localStorage.removeItem(HEALTH_CACHE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getInstanceHealth(): InstanceStatus[] {
+  const store = readHealthStore();
+  const piped = pipedInstances();
+  const inv = invidiousInstancesSync();
+  const result: InstanceStatus[] = [];
+  for (const instance of piped) {
+    result.push({ instance, source: "piped", health: store[instance] || defaultHealth() });
+  }
+  for (const instance of inv) {
+    result.push({ instance, source: "invidious", health: store[instance] || defaultHealth() });
+  }
+  return result;
+}
+
+function isInCooldown(instance: string): boolean {
+  const health = getHealth(instance);
+  return health.cooldownUntil > Date.now();
+}
+
+function sortInstances(list: string[], stage: "search" | "streams"): string[] {
+  const now = Date.now();
+  const sorted = [...list].sort((a, b) => {
+    const ha = getHealth(a);
+    const hb = getHealth(b);
+    const aCool = ha.cooldownUntil > now;
+    const bCool = hb.cooldownUntil > now;
+    const aOk = !aCool && ha[stage].ok !== false;
+    const bOk = !bCool && hb[stage].ok !== false;
+    if (aOk !== bOk) return aOk ? -1 : 1;
+    return (hb.lastGood || 0) - (ha.lastGood || 0);
+  });
+  // Rotate start between taps.
+  let rotation = 0;
+  try {
+    rotation = parseInt(localStorage.getItem(ROTATION_KEY) ?? "0", 10) || 0;
+  } catch {
+    rotation = 0;
+  }
+  if (sorted.length) {
+    const offset = rotation % sorted.length;
+    return [...sorted.slice(offset), ...sorted.slice(0, offset)];
+  }
+  return sorted;
+}
+
+function bumpRotation(): void {
+  try {
+    const current = parseInt(localStorage.getItem(ROTATION_KEY) ?? "0", 10) || 0;
+    localStorage.setItem(ROTATION_KEY, String(current + 1));
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------- video cache ----------
+
+function readVideoCache(): Record<string, { id: string; at: number }> {
+  return readJson<Record<string, { id: string; at: number }>>(VIDEO_CACHE_KEY, {});
+}
+
+function saveVideoId(track: Pick<Track, "title" | "artist">, id: string): void {
   try {
     const map = readVideoCache();
     map[fingerprint(track)] = { id, at: Date.now() };
     const entries = Object.entries(map)
       .sort((a, b) => b[1].at - a[1].at)
       .slice(0, 200);
-    localStorage.setItem(VIDEO_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch {
-    /* quota */
-  }
-}
-
-function deleteVideoId(track: Pick<Track, "title" | "artist">) {
-  try {
-    const map = readVideoCache();
-    delete map[fingerprint(track)];
-    localStorage.setItem(VIDEO_CACHE_KEY, JSON.stringify(map));
+    writeJson(VIDEO_CACHE_KEY, Object.fromEntries(entries));
   } catch {
     /* ignore */
   }
@@ -103,6 +370,24 @@ function cachedVideoId(track: Pick<Track, "title" | "artist">): string | null {
   if (!hit) return null;
   if (Date.now() - hit.at > 30 * 24 * 60 * 60 * 1000) return null;
   return hit.id;
+}
+
+function saveLastVideoId(id: string): void {
+  try {
+    localStorage.setItem(LAST_VIDEO_KEY, id);
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------- stream cache ----------
+
+const streamCache = new Map<string, { stream: TrackStream; at: number }>();
+
+// ---------- fetch helpers ----------
+
+class HttpError extends Error {
+  status?: number;
 }
 
 async function fetchJson(url: string, timeout = REQUEST_TIMEOUT_MS): Promise<{ status: number; data: unknown }> {
@@ -121,15 +406,45 @@ async function fetchJson(url: string, timeout = REQUEST_TIMEOUT_MS): Promise<{ s
     } catch {
       data = text;
     }
-    if (!res.ok) throw new Error(`Instance answered ${res.status}`);
+    if (!res.ok) {
+      const message =
+        (typeof data === "object" && data && ("message" in data || "error" in data)
+          ? String((data as any).message || (data as any).error)
+          : text) || `HTTP ${res.status}`;
+      const err = new HttpError(message);
+      err.status = res.status;
+      throw err;
+    }
     return { status: res.status, data };
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") throw new Error("Request timed out");
+    if (err instanceof Error && err.name === "AbortError") {
+      const timeoutErr = new HttpError("Request timed out");
+      throw timeoutErr;
+    }
     throw err;
   } finally {
     clearTimeout(timer);
   }
 }
+
+// ---------- diagnostics ----------
+
+let currentDiagnostic: ResolveDiagnostic | null = readJson<ResolveDiagnostic | null>(RESOLVE_DIAG_KEY, null);
+
+function saveDiagnostic(diag: ResolveDiagnostic): void {
+  currentDiagnostic = diag;
+  writeJson(RESOLVE_DIAG_KEY, diag);
+}
+
+export function getLastPlaybackDiagnostic(): ResolveDiagnostic | null {
+  return currentDiagnostic;
+}
+
+export function getLastResolveDiagnostic(): ResolveDiagnostic | null {
+  return currentDiagnostic;
+}
+
+// ---------- search ----------
 
 interface PipedSearchItem {
   url?: string;
@@ -139,11 +454,132 @@ interface PipedSearchItem {
   type?: string;
 }
 
+const VIDEO_ID = /[?&]v=([A-Za-z0-9_-]{11})/;
+
+async function searchPiped(instance: string, track: Track, diag: ResolveDiagnostic): Promise<string | null> {
+  const started = Date.now();
+  try {
+    const q = `${track.artist} ${track.title}`.trim();
+    const url = `${instance}/search?q=${encodeURIComponent(q)}&filter=music_songs`;
+    const { status, data } = await fetchJson(url);
+    const items = ((data as { items?: PipedSearchItem[] })?.items ?? []).filter((i) =>
+      i.type ? i.type === "stream" : true
+    );
+    const ms = Date.now() - started;
+    setHealth(instance, "search", true, { status, ms });
+
+    if (!items.length) {
+      diag.attempts.push({ stage: "search", instance, status, error: "no results", ok: false, at: Date.now() });
+      return null;
+    }
+
+    const wanted = fingerprint(track);
+    const scored = items
+      .map((item) => {
+        const title = (item.title ?? "").toLowerCase();
+        const uploader = (item.uploaderName ?? "").toLowerCase();
+        let score = 0;
+        if (title.includes(track.title.toLowerCase().slice(0, 18))) score += 2;
+        if (uploader && wanted.includes(uploader)) score += 2;
+        if (track.duration && item.duration) {
+          const diff = Math.abs(item.duration - track.duration);
+          if (diff <= 4) score += 3;
+          else if (diff <= 15) score += 1;
+          if (item.duration < 30 && track.duration >= 60) score -= 5;
+        }
+        return { item, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    for (const { item } of scored) {
+      const match = VIDEO_ID.exec(item.url ?? "");
+      if (match) {
+        diag.attempts.push({ stage: "search", instance, status, ok: true, at: Date.now() });
+        return match[1];
+      }
+    }
+    diag.attempts.push({ stage: "search", instance, status, error: "no video id", ok: false, at: Date.now() });
+    return null;
+  } catch (err) {
+    const httpErr = err as HttpError;
+    const ms = Date.now() - started;
+    setHealth(instance, "search", false, { status: httpErr.status, error: httpErr.message, ms });
+    diag.attempts.push({
+      stage: "search",
+      instance,
+      status: httpErr.status,
+      error: httpErr.message,
+      ok: false,
+      at: Date.now(),
+    });
+    return null;
+  }
+}
+
+async function searchInvidious(instance: string, track: Track, diag: ResolveDiagnostic): Promise<string | null> {
+  const started = Date.now();
+  try {
+    const q = `${track.artist} ${track.title}`.trim();
+    const url = `${instance}/api/v1/search?q=${encodeURIComponent(q)}&type=video`;
+    const { status, data } = await fetchJson(url);
+    const items = Array.isArray(data) ? data : [];
+    const ms = Date.now() - started;
+    setHealth(instance, "search", true, { status, ms });
+
+    if (!items.length) {
+      diag.attempts.push({ stage: "invidious-search", instance, status, error: "no results", ok: false, at: Date.now() });
+      return null;
+    }
+
+    const wanted = fingerprint(track);
+    const scored = items
+      .map((item: any) => {
+        const title = String(item.title ?? "").toLowerCase();
+        const author = String(item.author ?? "").toLowerCase();
+        let score = 0;
+        if (title.includes(track.title.toLowerCase().slice(0, 18))) score += 2;
+        if (author && wanted.includes(author)) score += 2;
+        if (track.duration && item.lengthSeconds) {
+          const diff = Math.abs(item.lengthSeconds - track.duration);
+          if (diff <= 4) score += 3;
+          else if (diff <= 15) score += 1;
+        }
+        return { item, score };
+      })
+      .sort((a: any, b: any) => b.score - a.score);
+
+    for (const { item } of scored) {
+      if (item.videoId) {
+        diag.attempts.push({ stage: "invidious-search", instance, status, ok: true, at: Date.now() });
+        return String(item.videoId);
+      }
+    }
+    diag.attempts.push({ stage: "invidious-search", instance, status, error: "no video id", ok: false, at: Date.now() });
+    return null;
+  } catch (err) {
+    const httpErr = err as HttpError;
+    const ms = Date.now() - started;
+    setHealth(instance, "search", false, { status: httpErr.status, error: httpErr.message, ms });
+    diag.attempts.push({
+      stage: "invidious-search",
+      instance,
+      status: httpErr.status,
+      error: httpErr.message,
+      ok: false,
+      at: Date.now(),
+    });
+    return null;
+  }
+}
+
+// ---------- streams ----------
+
 interface PipedAudioStream {
   url?: string;
   bitrate?: number;
   mimeType?: string;
   codec?: string;
+  itag?: number;
 }
 
 interface PipedStreamsResponse {
@@ -154,205 +590,417 @@ interface PipedStreamsResponse {
   message?: string;
 }
 
-const VIDEO_ID = /[?&]v=([A-Za-z0-9_-]{11})/;
-
-function diag(stage: string, detail: Record<string, unknown>) {
-  const line = `[streams] ${stage}: ${JSON.stringify(detail)}`;
-  console.info(line);
-  try {
-    localStorage.setItem("chaosbit:playback:diag", JSON.stringify({ stage, detail, at: Date.now() }));
-  } catch {
-    /* ignore */
-  }
+function pipedAudioScore(stream: PipedAudioStream): number {
+  const mime = (stream.mimeType ?? "").toLowerCase();
+  const codec = (stream.codec ?? "").toLowerCase();
+  let score = stream.bitrate ?? 0;
+  if (mime.includes("opus") || codec.includes("opus")) score += 1_000_000;
+  else if (mime.includes("mp4") || mime.includes("m4a") || codec.includes("mp4a")) score += 500_000;
+  if (stream.itag === 251) score += 2_000_000;
+  if (stream.itag === 140) score += 1_000_000;
+  return score;
 }
 
-export function getLastPlaybackDiagnostic(): { stage: string; detail: Record<string, unknown>; at: number } | null {
+async function streamFromPiped(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic): Promise<TrackStream> {
+  const started = Date.now();
   try {
-    const raw = localStorage.getItem("chaosbit:playback:diag");
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function healthCheckInstance(instance: string): Promise<{ ok: boolean; ms: number }> {
-  const start = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
-  try {
-    await fetch(instance, { method: "GET", mode: "no-cors", signal: controller.signal, cache: "no-store" });
-    clearTimeout(timer);
-    return { ok: true, ms: Date.now() - start };
-  } catch {
-    clearTimeout(timer);
-    return { ok: false, ms: Date.now() - start };
-  }
-}
-
-function readHealthCache(): Record<string, { ok: boolean; ms: number; at: number }> {
-  try {
-    return JSON.parse(localStorage.getItem(HEALTH_CACHE_KEY) ?? "{}") as Record<string, { ok: boolean; ms: number; at: number }>;
-  } catch {
-    return {};
-  }
-}
-
-function writeHealthCache(map: Record<string, { ok: boolean; ms: number; at: number }>) {
-  try {
-    localStorage.setItem(HEALTH_CACHE_KEY, JSON.stringify(map));
-  } catch {
-    /* ignore */
-  }
-}
-
-async function rankedInstances(): Promise<string[]> {
-  const instances = pipedInstances();
-  const cache = readHealthCache();
-  const now = Date.now();
-  const needsCheck: string[] = [];
-  const result: { instance: string; ok: boolean; ms: number }[] = [];
-  for (const inst of instances) {
-    const hit = cache[inst];
-    if (hit && now - hit.at < HEALTH_TTL_MS) {
-      result.push({ instance: inst, ok: hit.ok, ms: hit.ms });
-    } else {
-      needsCheck.push(inst);
+    const { status, data } = await fetchJson(`${instance}/streams/${videoId}`);
+    const d = data as PipedStreamsResponse;
+    if (d?.error || d?.message) {
+      const msg = d.message || d.error || "Instance refused the stream";
+      const err = new HttpError(msg);
+      err.status = status;
+      throw err;
     }
-  }
-  if (needsCheck.length) {
-    const checks = await Promise.all(
-      needsCheck.map(async (inst) => {
-        const r = await healthCheckInstance(inst);
-        return { instance: inst, ok: r.ok, ms: r.ms };
-      })
-    );
-    for (const c of checks) {
-      result.push(c);
-      cache[c.instance] = { ok: c.ok, ms: c.ms, at: now };
+    const audioOnly = (d.audioStreams ?? []).filter((s) => !!s.url && (s.mimeType ?? "").toLowerCase().startsWith("audio/"));
+    const ms = Date.now() - started;
+
+    if (!audioOnly.length) {
+      setHealth(instance, "streams", false, { status, error: "No audio-only stream", ms });
+      diag.attempts.push({ stage: "streams", instance, status, error: "No audio-only stream", ok: false, at: Date.now() });
+      throw new HttpError("No audio-only stream was returned");
     }
-    writeHealthCache(cache);
-  }
-  const healthy = result.filter((r) => r.ok).sort((a, b) => a.ms - b.ms).map((r) => r.instance);
-  const unhealthy = result.filter((r) => !r.ok).map((r) => r.instance);
-  return [...healthy, ...unhealthy];
-}
 
-async function searchVideoId(instance: string, track: Track): Promise<string | null> {
-  const q = `${track.artist} ${track.title}`.trim();
-  const url = `${instance}/search?q=${encodeURIComponent(q)}&filter=music_songs`;
-  const { data } = await fetchJson(url);
-  const items = ((data as { items?: PipedSearchItem[] })?.items ?? []).filter((i) =>
-    i.type ? i.type === "stream" : true
-  );
-  diag("search", { instance, status: 200, count: items.length, q });
-
-  if (!items.length) return null;
-
-  const wanted = fingerprint(track);
-  const scored = items
-    .map((item) => {
-      const title = (item.title ?? "").toLowerCase();
-      const uploader = (item.uploaderName ?? "").toLowerCase();
-      let score = 0;
-      if (title.includes(track.title.toLowerCase().slice(0, 18))) score += 2;
-      if (uploader && wanted.includes(uploader)) score += 2;
-      if (track.duration && item.duration) {
-        const diff = Math.abs(item.duration - track.duration);
-        if (diff <= 4) score += 3;
-        else if (diff <= 15) score += 1;
-        // reject obvious previews
-        if (item.duration < 30 && track.duration >= 60) score -= 5;
+    const duration = d.duration ?? 0;
+    if (duration < 60) {
+      const msg = `Stream too short (${duration}s)`;
+      setHealth(instance, "streams", false, { status, error: msg, ms });
+      diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now() });
+      throw new HttpError(msg);
+    }
+    if (track.duration && track.duration >= 60) {
+      const diff = Math.abs(duration - track.duration);
+      if (diff > Math.max(15, track.duration * 0.2)) {
+        const msg = `Duration mismatch — got ${duration}s, expected ~${track.duration}s`;
+        setHealth(instance, "streams", false, { status, error: msg, ms });
+        diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now() });
+        throw new HttpError(msg);
       }
-      return { item, score };
-    })
-    .sort((a, b) => b.score - a.score);
-
-  for (const { item } of scored) {
-    const match = VIDEO_ID.exec(item.url ?? "");
-    if (match) {
-      diag("search-pick", { instance, videoId: match[1], title: item.title, duration: item.duration });
-      return match[1];
     }
+
+    audioOnly.sort((a, b) => pipedAudioScore(b) - pipedAudioScore(a));
+    const best = audioOnly[0];
+    const stream: TrackStream = {
+      url: best.url as string,
+      videoId,
+      duration: duration || track.duration,
+      bitrate: best.bitrate ?? 0,
+      mimeType: best.mimeType ?? "audio/webm",
+      instance,
+      source: "piped",
+    };
+
+    const valid = await validateStreamUrl(stream.url, stream.mimeType, diag);
+    if (!valid) {
+      const msg = "Stream URL failed validation";
+      setHealth(instance, "streams", false, { status, error: msg, ms });
+      diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now() });
+      throw new HttpError(msg);
+    }
+
+    setHealth(instance, "streams", true, { status, ms });
+    diag.attempts.push({ stage: "streams", instance, status, ok: true, at: Date.now() });
+    return stream;
+  } catch (err) {
+    const httpErr = err as HttpError;
+    if (!diag.attempts.find((a) => a.instance === instance && a.stage === "streams" && !a.ok && a.error === httpErr.message)) {
+      // Record if not already recorded above.
+    }
+    // Ensure at least one attempt record for unexpected errors.
+    const already = diag.attempts.some((a) => a.instance === instance && a.stage === "streams" && a.at >= started);
+    if (!already) {
+      setHealth(instance, "streams", false, { status: httpErr.status, error: httpErr.message });
+      diag.attempts.push({
+        stage: "streams",
+        instance,
+        status: httpErr.status,
+        error: httpErr.message,
+        ok: false,
+        at: Date.now(),
+      });
+    }
+    throw err;
   }
-  return null;
 }
 
-async function streamFromInstance(instance: string, videoId: string, track: Track): Promise<TrackStream> {
-  const { data } = await fetchJson(`${instance}/streams/${videoId}`);
-  const d = data as PipedStreamsResponse;
-  if (d?.error || d?.message) throw new Error(d.message || d.error || "Instance refused the stream");
-  const audioOnly = (d.audioStreams ?? []).filter(
-    (s) => !!s.url && (s.mimeType ?? "").startsWith("audio/")
-  );
-  diag("streams", { instance, videoId, audioCount: audioOnly.length, duration: d.duration });
-
-  if (!audioOnly.length) throw new Error("No audio-only stream was returned");
-
-  const duration = d.duration ?? 0;
-  if (duration < 60) throw new Error(`Stream too short (${duration}s) — looks like a preview`);
-  if (track.duration && track.duration >= 60) {
-    const diff = Math.abs(duration - track.duration);
-    if (diff > Math.max(15, track.duration * 0.2)) {
-      throw new Error(`Duration mismatch — got ${duration}s, expected ~${track.duration}s`);
+async function streamFromInvidious(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic): Promise<TrackStream> {
+  const started = Date.now();
+  try {
+    const { status, data } = await fetchJson(`${instance}/api/v1/videos/${videoId}`);
+    const d = data as any;
+    const adaptive = Array.isArray(d?.adaptiveFormats) ? d.adaptiveFormats : [];
+    const audioAdaptive = adaptive.filter((f: any) => String(f?.type ?? "").startsWith("audio/"));
+    let candidates = audioAdaptive;
+    if (!candidates.length && Array.isArray(d?.formatStreams)) {
+      candidates = d.formatStreams.filter((f: any) => String(f?.type ?? "").startsWith("audio/"));
     }
-  }
+    const ms = Date.now() - started;
 
-  audioOnly.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
-  const best = audioOnly[0];
-  const stream: TrackStream = {
-    url: best.url as string,
-    videoId,
-    duration: duration || track.duration,
-    bitrate: best.bitrate ?? 0,
-    mimeType: best.mimeType ?? "audio/webm",
-    instance,
+    if (!candidates.length) {
+      setHealth(instance, "streams", false, { status, error: "No audio format", ms });
+      diag.attempts.push({ stage: "invidious-streams", instance, status, error: "No audio format", ok: false, at: Date.now() });
+      throw new HttpError("No audio format returned");
+    }
+
+    const duration = Number(d?.lengthSeconds ?? 0);
+    if (duration < 60) {
+      const msg = `Stream too short (${duration}s)`;
+      setHealth(instance, "streams", false, { status, error: msg, ms });
+      diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
+      throw new HttpError(msg);
+    }
+    if (track.duration && track.duration >= 60) {
+      const diff = Math.abs(duration - track.duration);
+      if (diff > Math.max(15, track.duration * 0.2)) {
+        const msg = `Duration mismatch — got ${duration}s, expected ~${track.duration}s`;
+        setHealth(instance, "streams", false, { status, error: msg, ms });
+        diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
+        throw new HttpError(msg);
+      }
+    }
+
+    const sorted = [...candidates].sort((a: any, b: any) => {
+      const itagA = Number(a?.itag ?? 0);
+      const itagB = Number(b?.itag ?? 0);
+      let scoreA = Number(a?.bitrate ?? 0);
+      let scoreB = Number(b?.bitrate ?? 0);
+      if (itagA === 251) scoreA += 2_000_000;
+      if (itagB === 251) scoreB += 2_000_000;
+      if (itagA === 140) scoreA += 1_000_000;
+      if (itagB === 140) scoreB += 1_000_000;
+      const typeA = String(a?.type ?? "").toLowerCase();
+      const typeB = String(b?.type ?? "").toLowerCase();
+      if (typeA.includes("opus")) scoreA += 500_000;
+      if (typeB.includes("opus")) scoreB += 500_000;
+      if (typeA.includes("mp4") || typeA.includes("m4a")) scoreA += 250_000;
+      if (typeB.includes("mp4") || typeB.includes("m4a")) scoreB += 250_000;
+      return scoreB - scoreA;
+    });
+
+    const best = sorted[0];
+    const stream: TrackStream = {
+      url: String(best.url),
+      videoId,
+      duration: duration || track.duration,
+      bitrate: Number(best.bitrate ?? 0),
+      mimeType: String(best.type ?? "").split(";")[0].trim() || "audio/webm",
+      instance,
+      source: "invidious",
+    };
+
+    const valid = await validateStreamUrl(stream.url, stream.mimeType, diag);
+    if (!valid) {
+      const msg = "Stream URL failed validation";
+      setHealth(instance, "streams", false, { status, error: msg, ms });
+      diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
+      throw new HttpError(msg);
+    }
+
+    setHealth(instance, "streams", true, { status, ms });
+    diag.attempts.push({ stage: "invidious-streams", instance, status, ok: true, at: Date.now() });
+    return stream;
+  } catch (err) {
+    const httpErr = err as HttpError;
+    const already = diag.attempts.some((a) => a.instance === instance && a.stage === "invidious-streams" && a.at >= started);
+    if (!already) {
+      setHealth(instance, "streams", false, { status: httpErr.status, error: httpErr.message });
+      diag.attempts.push({
+        stage: "invidious-streams",
+        instance,
+        status: httpErr.status,
+        error: httpErr.message,
+        ok: false,
+        at: Date.now(),
+      });
+    }
+    throw err;
+  }
+}
+
+async function validateStreamUrl(url: string, _mimeType: string | undefined, _diag: ResolveDiagnostic): Promise<boolean> {
+  const tryFetch = async (method: string, range?: string): Promise<boolean | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STREAM_PROBE_TIMEOUT_MS);
+      const headers: Record<string, string> = {};
+      if (range) headers.Range = range;
+      const res = await fetch(url, { method, headers, signal: controller.signal, cache: "no-store", mode: "cors" });
+      clearTimeout(timer);
+      if (!res.ok && res.status !== 206) return false;
+      const ct = res.headers.get("content-type") || "";
+      if (ct && !ct.includes("audio") && !ct.includes("octet-stream") && !ct.includes("video")) return false;
+      return true;
+    } catch {
+      return null;
+    }
   };
-  diag("stream-chosen", { instance, host: new URL(stream.url).host, duration: stream.duration, bitrate: stream.bitrate });
-  return stream;
+
+  let result = await tryFetch("HEAD");
+  if (result === null) result = await tryFetch("GET", "bytes=0-0");
+  if (result === null) {
+    // Could not validate due to CORS/network; do not block playback.
+    return true;
+  }
+  return result;
 }
+
+// ---------- resolve ----------
 
 export async function resolveTrackStream(track: Track, force = false): Promise<TrackStream> {
-  const key = track.id;
-  const hit = streamCache.get(key);
-  if (!force && hit && Date.now() - hit.at < STREAM_TTL_MS) {
-    diag("cache-hit", { trackId: track.id, ageMs: Date.now() - hit.at });
-    return hit.stream;
-  }
+  bumpRotation();
+  const startedAt = Date.now();
+  const diag: ResolveDiagnostic = {
+    trackId: track.id,
+    title: track.title,
+    artist: track.artist,
+    startedAt,
+    finishedAt: startedAt,
+    source: "none",
+    attempts: [],
+  };
 
-  const instances = await rankedInstances();
-  const cachedId = force ? null : cachedVideoId(track);
-  let videoId: string | null = cachedId;
-  let lastError: unknown = null;
-
-  for (let round = 0; round < BACKOFF_MS.length; round += 1) {
-    if (round > 0) {
-      await new Promise((r) => setTimeout(r, BACKOFF_MS[round]));
-      videoId = null; // force re-search on later rounds
+  try {
+    const cached = force ? null : streamCache.get(track.id);
+    if (cached && Date.now() - cached.at < STREAM_TTL_MS) {
+      diag.finishedAt = Date.now();
+      diag.source = cached.stream.source;
+      diag.videoId = cached.stream.videoId;
+      diag.streamUrl = cached.stream.url;
+      saveDiagnostic(diag);
+      return cached.stream;
     }
-    for (const instance of instances) {
-      try {
-        const id = videoId ?? (await searchVideoId(instance, track));
-        if (!id) throw new Error("No matching song was found");
-        if (!cachedId && !videoId) saveVideoId(track, id);
-        const stream = await streamFromInstance(instance, id, track);
-        streamCache.set(key, { stream, at: Date.now() });
-        if (stream.duration && stream.duration >= 60) saveVideoId(track, id);
-        diag("resolved", { instance, videoId: id, duration: stream.duration });
-        return stream;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        diag("instance-failed", { instance, error: msg });
-        // if duration mismatch on a cached id, drop the cached id
-        if (/Duration mismatch|too short/i.test(msg)) deleteVideoId(track);
+
+    const piped = await getPipedInstanceList();
+    const custom = getCustomPipedInstance();
+    const baseInstances = custom ? [custom, ...piped] : [...piped];
+    const instances = [...new Set(baseInstances.map(normalizeUrl).filter(Boolean))];
+
+    // Search stage.
+    let videoId: string | null = force ? null : cachedVideoId(track);
+    let searchInstance: string | null = null;
+    if (!videoId) {
+      const searchOrder = sortInstances(instances, "search");
+      for (let i = 0; i < searchOrder.length; i++) {
+        const instance = searchOrder[i];
+        if (isInCooldown(instance)) {
+          diag.attempts.push({ stage: "search", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
+        } else {
+          const id = await searchPiped(instance, track, diag);
+          if (id) {
+            videoId = id;
+            searchInstance = instance;
+            if (!force) saveVideoId(track, id);
+            break;
+          }
+        }
+        if (i < searchOrder.length - 1) {
+          await sleep(BACKOFF_MS[i % BACKOFF_MS.length]);
+        }
       }
     }
+
+    // Invidious search fallback.
+    if (!videoId) {
+      const invInstances = await getInvidiousInstanceList();
+      const invOrder = sortInstances(invInstances, "search");
+      for (let i = 0; i < invOrder.length; i++) {
+        const instance = invOrder[i];
+        if (isInCooldown(instance)) {
+          diag.attempts.push({ stage: "invidious-search", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
+        } else {
+          const id = await searchInvidious(instance, track, diag);
+          if (id) {
+            videoId = id;
+            searchInstance = instance;
+            break;
+          }
+        }
+        if (i < invOrder.length - 1) {
+          await sleep(BACKOFF_MS[i % BACKOFF_MS.length]);
+        }
+      }
+    }
+
+    if (!videoId) {
+      const searchAttempts = diag.attempts.filter((a) => a.stage === "search" || a.stage === "invidious-search");
+      const allBlocked = searchAttempts.length > 0 && searchAttempts.every((a) => /LOGIN_REQUIRED|blocked|500/i.test(a.error || ""));
+      const allUnreachable = searchAttempts.length > 0 && searchAttempts.every((a) => /timed out|unreachable|HTTP|NetworkError|Failed to fetch|cooldown/i.test(a.error || ""));
+      if (allBlocked) throw new Error("BLOCKED");
+      if (allUnreachable) throw new Error("UNREACHABLE");
+      throw new Error("NO_MATCH");
+    }
+
+    // Streams stage: Piped.
+    let stream: TrackStream | null = null;
+    const streamsOrder: string[] = [];
+    if (searchInstance && instances.includes(searchInstance)) streamsOrder.push(searchInstance);
+    for (const inst of sortInstances(instances, "streams")) {
+      if (!streamsOrder.includes(inst)) streamsOrder.push(inst);
+    }
+
+    let allBlocked = true;
+    let allUnreachable = true;
+    let sawResult = false;
+
+    for (let i = 0; i < streamsOrder.length; i++) {
+      const instance = streamsOrder[i];
+      if (isInCooldown(instance)) {
+        diag.attempts.push({ stage: "streams", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
+        continue;
+      }
+      try {
+        const candidate = await streamFromPiped(instance, videoId, track, diag);
+        stream = candidate;
+        allBlocked = false;
+        allUnreachable = false;
+        sawResult = true;
+        break;
+      } catch (err) {
+        const httpErr = err as HttpError;
+        const msg = httpErr.message || "";
+        if (!/LOGIN_REQUIRED|blocked|500/i.test(msg)) allBlocked = false;
+        if (!/timed out|unreachable|HTTP|NetworkError|Failed to fetch/i.test(msg)) allUnreachable = false;
+        sawResult = true;
+      }
+      if (i < streamsOrder.length - 1) {
+        await sleep(BACKOFF_MS[i % BACKOFF_MS.length]);
+      }
+    }
+
+    // Invidious streams fallback.
+    if (!stream) {
+      const invInstances = await getInvidiousInstanceList();
+      const invOrder = sortInstances(invInstances, "streams");
+      for (let i = 0; i < invOrder.length; i++) {
+        const instance = invOrder[i];
+        if (isInCooldown(instance)) {
+          diag.attempts.push({ stage: "invidious-streams", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
+          continue;
+        }
+        try {
+          const candidate = await streamFromInvidious(instance, videoId, track, diag);
+          stream = candidate;
+          allBlocked = false;
+          allUnreachable = false;
+          sawResult = true;
+          break;
+        } catch (err) {
+          const httpErr = err as HttpError;
+          const msg = httpErr.message || "";
+          if (!/LOGIN_REQUIRED|blocked|500/i.test(msg)) allBlocked = false;
+          if (!/timed out|unreachable|HTTP|NetworkError|Failed to fetch/i.test(msg)) allUnreachable = false;
+          sawResult = true;
+        }
+        if (i < invOrder.length - 1) {
+          await sleep(BACKOFF_MS[i % BACKOFF_MS.length]);
+        }
+      }
+    }
+
+    if (!stream) {
+      if (allBlocked && sawResult) throw new Error("BLOCKED");
+      if (allUnreachable && sawResult) throw new Error("UNREACHABLE");
+      throw new Error("NO_STREAM");
+    }
+
+    streamCache.set(track.id, { stream, at: Date.now() });
+    saveVideoId(track, videoId);
+    saveLastVideoId(videoId);
+
+    diag.finishedAt = Date.now();
+    diag.source = stream.source;
+    diag.videoId = stream.videoId;
+    diag.streamUrl = stream.url;
+    saveDiagnostic(diag);
+    return stream;
+  } catch (err) {
+    const httpErr = err as HttpError;
+    let message = httpErr.message || "No playable stream";
+    if (message === "NO_MATCH") message = "No playable stream found for this song";
+    if (message === "BLOCKED") message = "YouTube is blocking the song servers right now — try again in a while";
+    if (message === "UNREACHABLE") message = "Song servers are unreachable — check your connection and tap Retry";
+    if (message === "NO_STREAM") message = "No playable stream found for this song";
+
+    diag.finishedAt = Date.now();
+    diag.source = "none";
+    diag.error = message;
+    saveDiagnostic(diag);
+
+    streamCache.delete(track.id);
+    throw new Error(message);
   }
-  const detail = lastError instanceof Error ? lastError.message : "";
-  throw new Error(detail ? `No playable stream (${detail})` : "No playable stream");
 }
 
-export function clearStreamCache(trackId?: string) {
+export function clearStreamCache(trackId?: string): void {
   if (trackId) streamCache.delete(trackId);
   else streamCache.clear();
+}
+
+export function setPipedInstance(url: string): void {
+  setCustomPipedInstance(url);
+  streamCache.clear();
+}
+
+export function pipedInstancesLegacy(): string[] {
+  return pipedInstances();
 }

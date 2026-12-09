@@ -54,6 +54,8 @@ class AudioEngine {
   private ytReady: Promise<void> | null = null;
   private ytVideoId: string | null = null;
   private ytMode = false;
+  private directEl: HTMLAudioElement | null = null;
+  private directMode = false;
   private ytContainer: HTMLDivElement | null = null;
   private stereoPanner: StereoPannerNode | null = null;
   private stereoWidth = 0;
@@ -91,6 +93,24 @@ class AudioEngine {
     const now = performance.now();
     if (!force && now - this.lastEmit < 90) return;
     this.lastEmit = now;
+    if (this.directMode) {
+      const del = this.directEl;
+      const buffered = del && del.buffered.length ? del.buffered.end(del.buffered.length - 1) : 0;
+      this.snap = {
+        ...this.snap,
+        ready: true,
+        playing: !!del && !del.paused,
+        time: del?.currentTime ?? 0,
+        duration: del && isFinite(del.duration) ? del.duration : (this.current?.duration ?? 0),
+        buffered,
+        sampleRate: this.ctx?.sampleRate ?? 0,
+        channels: this.analyser?.channelCount ?? 2,
+        trackId: this.current?.id ?? null,
+        crossfading: false,
+      };
+      this.listeners.forEach((l) => l());
+      return;
+    }
     if (this.ytMode) {
       const p = this.ytPlayer;
       let state = -1;
@@ -193,7 +213,8 @@ class AudioEngine {
       });
       el.addEventListener("error", () => {
         if (i === this.active && el.dataset.trackId) {
-          this.onError?.("Could not load this track. Skipping…");
+          const e = el.error;
+          this.onError?.(e ? `Audio could not load (code ${e.code})` : "Audio could not load");
         }
       });
     }
@@ -215,6 +236,10 @@ class AudioEngine {
   }
 
   private tick() {
+    if (this.directMode) {
+      this.emit();
+      return;
+    }
     if (this.ytMode) {
       const p = this.ytPlayer;
       if (p) {
@@ -307,10 +332,57 @@ class AudioEngine {
     return this.ytReady.then(() => this.ytPlayer);
   }
 
+  private ensureDirect() {
+    if (this.directEl) return this.directEl;
+    const el = new Audio();
+    el.preload = "auto";
+    el.setAttribute("playsinline", "true");
+    // no crossOrigin: plain playback, works even without CORS headers
+    this.directEl = el;
+    el.addEventListener("ended", () => {
+      if (this.directMode) {
+        this.stopClock();
+        this.emit(true);
+        this.onEnded?.();
+      }
+    });
+    el.addEventListener("waiting", () => {
+      if (this.directMode) {
+        this.snap = { ...this.snap, stalled: true };
+        this.emit(true);
+      }
+    });
+    el.addEventListener("playing", () => {
+      if (this.directMode) {
+        this.snap = { ...this.snap, stalled: false };
+        this.emit(true);
+      }
+    });
+    el.addEventListener("error", () => {
+      if (this.directMode && this.directEl?.dataset.trackId) {
+        const e = this.directEl.error;
+        this.onError?.(e ? `Audio could not load (code ${e.code})` : "Audio could not load");
+      }
+    });
+    el.addEventListener("loadedmetadata", () => {
+      if (this.directMode) this.emit(true);
+    });
+    return el;
+  }
+
   async play(track: Track, autoplay = true) {
+    // CORS probe: if the host does not allow CORS, use direct (non-graph) playback.
+    const isRemote = /^https?:/i.test(track.src) && !track.local;
+    if (isRemote) {
+      const ok = await corsAllowed(track.src);
+      if (!ok) {
+        return this.playDirect(track, autoplay);
+      }
+    }
     const ytId = track.youtubeId;
     if (ytId) {
       this.ytMode = true;
+      this.directMode = false;
       this.slots.forEach((s) => s.el.pause());
       this.current = track;
       this.ytVideoId = ytId;
@@ -328,6 +400,7 @@ class AudioEngine {
       return;
     }
     this.ytMode = false;
+    this.directMode = false;
     try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
     const ctx = this.ensureContext();
     if (ctx.state === "suspended") await ctx.resume();
@@ -359,7 +432,41 @@ class AudioEngine {
     this.emit(true);
   }
 
+  async playDirect(track: Track, autoplay = true) {
+    this.ytMode = false;
+    try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
+    const ctx = this.ctx; // may be null; direct playback does not require graph
+    if (ctx && ctx.state === "suspended") { try { await ctx.resume(); } catch { /* ignore */ } }
+    const el = this.ensureDirect();
+    const changed = el.dataset.trackId !== track.id;
+    if (changed) {
+      el.pause();
+      el.src = track.src;
+      el.dataset.trackId = track.id;
+      el.playbackRate = this.cfg.speed;
+    }
+    this.current = track;
+    this.directMode = true;
+    this.active = 0; // keep active index sane
+    if (autoplay) {
+      try {
+        el.volume = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
+        await el.play();
+      } catch {
+        this.onError?.("Playback was blocked. Press play to start.");
+      }
+    }
+    this.startClock();
+    this.emit(true);
+  }
+
   playCurrent() {
+    if (this.directMode) {
+      if (this.directEl) { void this.ctx?.resume(); void this.directEl.play().catch(() => undefined); }
+      this.startClock();
+      this.emit(true);
+      return;
+    }
     if (this.ytMode) {
       void this.ensureYtPlayer().then((p) => { try { p?.playVideo?.(); } catch { /* ignore */ } });
       this.startClock();
@@ -375,6 +482,12 @@ class AudioEngine {
   }
 
   pause() {
+    if (this.directMode) {
+      if (this.directEl) this.directEl.pause();
+      this.stopClock();
+      this.emit(true);
+      return;
+    }
     if (this.ytMode) {
       try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
       this.stopClock();
@@ -411,6 +524,12 @@ class AudioEngine {
   }
 
   seek(seconds: number) {
+    if (this.directMode) {
+      const el = this.directEl;
+      if (el && isFinite(el.duration)) el.currentTime = Math.min(Math.max(0, seconds), Math.max(0, el.duration - 0.05));
+      this.emit(true);
+      return;
+    }
     if (this.ytMode) {
       try { this.ytPlayer?.seekTo?.(seconds, true); } catch { /* ignore */ }
       this.emit(true);
@@ -432,6 +551,8 @@ class AudioEngine {
     this.cfg.volume = Math.min(1, Math.max(0, volume));
     if (this.ytMode) {
       try { this.ytPlayer?.setVolume?.(Math.round((this.cfg.muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+    } else if (this.directMode) {
+      if (this.directEl) this.directEl.volume = this.cfg.muted ? 0 : Math.max(0, this.cfg.volume);
     } else {
       this.applyVolume();
     }
@@ -442,6 +563,8 @@ class AudioEngine {
     this.cfg.muted = muted;
     if (this.ytMode) {
       try { this.ytPlayer?.setVolume?.(Math.round((muted ? 0 : this.cfg.volume) * 100)); } catch { /* ignore */ }
+    } else if (this.directMode) {
+      if (this.directEl) this.directEl.volume = muted ? 0 : Math.max(0, this.cfg.volume);
     } else {
       this.applyVolume();
     }
@@ -699,7 +822,7 @@ class AudioEngine {
   }
 
   diagnostics() {
-    const el = this.slots[this.active]?.el;
+    const el = this.directMode ? this.directEl : this.slots[this.active]?.el;
     const src = this.ytMode && this.ytVideoId
       ? `https://www.youtube.com/watch?v=${this.ytVideoId}`
       : (el?.currentSrc || this.current?.src || "");
@@ -729,6 +852,18 @@ class AudioEngine {
       rmsDb: levels.rmsDb,
       peakDb: levels.peakDb,
     };
+  }
+}
+
+async function corsAllowed(url: string): Promise<boolean> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(url, { method: "GET", mode: "cors", cache: "no-store", signal: ctrl.signal, headers: { Range: "bytes=0-0" } });
+    clearTimeout(t);
+    return true;
+  } catch {
+    return false;
   }
 }
 

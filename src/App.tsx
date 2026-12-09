@@ -24,7 +24,6 @@ import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
 import { NotificationsView } from "./views/NotificationsView";
 import { UpdatePopup } from "./components/UpdatePopup";
-import { ScrollMiniPlayer } from "./components/ScrollMiniPlayer";
 
 const TITLES: Record<string, string> = {
   home: "Listen Now",
@@ -201,7 +200,6 @@ export default function App() {
 
       <PlayerBar />
       <MobileNav />
-      <ScrollMiniPlayer />
       <NowPlaying />
       <QueuePanel />
       <Equalizer />

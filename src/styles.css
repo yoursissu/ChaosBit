@@ -8990,3 +8990,105 @@ body {
   border-color: #ff4d6d;
   color: #fff;
 }
+
+/* appended: combined mobile nav + now-playing cluster */
+@media (max-width: 900px) {
+.mobile-nav {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  grid-template-columns: none !important;
+  background: #1e1e26 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+[data-theme="light"] .mobile-nav {
+  background: #f5f5f7 !important;
+}
+.mobile-nav > button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.mobile-nav .np-cluster {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 58%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.mobile-nav .np-cluster-track {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+.mobile-nav .np-cluster-art {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #0b0b10;
+  color: #9ca3af;
+}
+.mobile-nav .np-cluster-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.mobile-nav .np-cluster-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.mobile-nav .np-cluster-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+}
+.mobile-nav .np-cluster-artist {
+  font-size: 10.5px;
+  color: #9ca3af;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+}
+[data-theme="light"] .mobile-nav .np-cluster-title { color: #0f0f14; }
+[data-theme="light"] .mobile-nav .np-cluster-artist { color: #5f5f6b; }
+.mobile-nav .np-cluster-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+}
+.mobile-nav .np-cluster-icon.liked { color: #ff4d6d; }
+.mobile-nav .np-cluster-icon.np-cluster-repeat.on { color: #ff4d6d; }
+.mobile-nav .np-cluster-icon.np-cluster-repeat { color: #9ca3af; }
+.mobile-nav .np-cluster-icon.np-cluster-play { color: #ffffff; }
+}

@@ -22,6 +22,7 @@ import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
+import { getLastPlaybackDiagnostic } from "../lib/streams";
 import { redirectUrl } from "../lib/auth";
 import {
   listSources,
@@ -775,6 +776,28 @@ export function SettingsView() {
             catalog; lyrics from LRCLIB and Lyrics.ovh. ChaosBit hosts no media files.
           </p>
           <span className="badge ghost">Version 1.0.0 · Built for the browser</span>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>Playback diagnostics (debug)</h2>
+        <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <span className="setting-text">
+            <strong>Last stage</strong>
+            <em>
+              {(() => {
+                const d = getLastPlaybackDiagnostic();
+                if (!d) return "No diagnostic recorded yet";
+                return `${d.stage} · ${new Date(d.at).toLocaleTimeString()}`;
+              })()}
+            </em>
+          </span>
+          <pre style={{ fontSize: 11, whiteSpace: "pre-wrap", margin: 0 }}>
+            {(() => {
+              const d = getLastPlaybackDiagnostic();
+              return d ? JSON.stringify(d.detail, null, 2) : "";
+            })()}
+          </pre>
         </div>
       </section>
 

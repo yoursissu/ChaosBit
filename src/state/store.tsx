@@ -331,6 +331,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
   const [playback, setPlayback] = useState<PlaybackStatus>({ state: "idle", message: null, trackId: null });
   const backendRef = useRef<"engine" | "youtube">("engine");
+  const suppressToastRef = useRef(false);
+  const attemptRef = useRef(0);
 
   const unshuffled = useRef<Track[] | null>(null);
   const sleepArmedIndex = useRef(-1);
@@ -474,6 +476,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
    */
   const playResolved = useCallback(
     async (track: Track, force = false) => {
+      const myAttempt = ++attemptRef.current;
+      const confirmPlaying = async (timeoutMs: number) => {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const snap = engine.getSnapshot();
+          if (snap.playing && !snap.stalled) return true;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        const snap = engine.getSnapshot();
+        return snap.playing && !snap.stalled;
+      };
       const cached = stateRef.current.downloads[track.id];
       if (cached?.url) {
         backendRef.current = "engine";
@@ -483,19 +496,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (!force && track.streamUrl) {
         backendRef.current = "engine";
-        setPlayback({ state: "playing", message: null, trackId: track.id });
-        void engine.play(track);
-        return;
-      }
-
-      const confirmPlaying = async (timeoutMs: number) => {
-        const started = Date.now();
-        while (Date.now() - started < timeoutMs) {
-          if (engine.getSnapshot().playing) return true;
-          await new Promise((r) => setTimeout(r, 250));
+        setPlayback({ state: "loading", message: null, trackId: track.id });
+        try {
+          await engine.play(track);
+          if (await confirmPlaying(15000)) {
+            setPlayback({ state: "playing", message: null, trackId: track.id });
+            return;
+          }
+          throw new Error("The stream did not start");
+        } catch {
+          // Stale/expired cached URL: clear and resolve fresh once.
+          clearStreamCache(track.id);
+          // fall through to fresh resolution below
         }
-        return engine.getSnapshot().playing;
-      };
+      }
 
       setPlayback({ state: "loading", message: null, trackId: track.id });
       try {
@@ -509,35 +523,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setQueue((q) => q.map((t) => (t.id === track.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
         backendRef.current = "engine";
         await engine.play(full);
-        if (await confirmPlaying(6000)) {
+        if (await confirmPlaying(15000)) {
+          if (attemptRef.current !== myAttempt) return;
           setPlayback({ state: "playing", message: null, trackId: track.id });
           return;
         }
         throw new Error("The stream did not start");
-      } catch {
-        /* try the official player next */
-      }
-
-      if (youTubeConfigured()) {
-        try {
-          const res = await searchYouTube(`${track.title} ${track.artist}`, 1);
-          if (res[0]?.id) {
-            backendRef.current = "youtube";
-            await engine.play({ ...track, youtubeId: res[0].id });
-            if (await confirmPlaying(8000)) {
-              setPlayback({ state: "playing", message: null, trackId: track.id });
-              return;
-            }
+      } catch (err) {
+        if (attemptRef.current !== myAttempt) return;
+        const raw = err instanceof Error ? err.message : "";
+        // Auto-retry once with a fresh URL when a cached/expired stream failed.
+        if (!force) {
+          clearStreamCache(track.id);
+          suppressToastRef.current = true;
+          try {
+            await playResolved(track, true);
+            return;
+          } catch {
+            /* fall through */
+          } finally {
+            suppressToastRef.current = false;
           }
-        } catch {
-          /* fall through to the error state */
         }
-      }
+        // YouTube fallback (official embed only) when configured.
+        if (youTubeConfigured()) {
+          try {
+            const res = await searchYouTube(`${track.title} ${track.artist}`, 1);
+            if (res[0]?.id) {
+              backendRef.current = "youtube";
+              await engine.play({ ...track, youtubeId: res[0].id });
+              if (await confirmPlaying(15000)) {
+                if (attemptRef.current !== myAttempt) return;
+                setPlayback({ state: "playing", message: null, trackId: track.id });
+                return;
+              }
+            }
+          } catch {
+            /* fall through to the error state */
+          }
+        }
 
-      const message = "Couldn't play this song — check your connection and try again";
-      engine.pause();
-      setPlayback({ state: "error", message, trackId: track.id });
-      toast(message);
+        let message = raw || "Playback failed";
+        if (/did not start/i.test(raw)) message = "Stream did not start — tap Retry";
+        else if (/No matching/i.test(raw)) message = "No match found for this song";
+        else if (/unreachable|Instance answered|timed out/i.test(raw)) message = "Piped is unreachable — tap Retry";
+        else if (/expired|403/i.test(raw)) message = "Stream link expired — getting a fresh one";
+        else if (/Audio could not load/i.test(raw)) message = "Audio could not load";
+
+        engine.pause();
+        if (attemptRef.current !== myAttempt) return;
+        setPlayback({ state: "error", message, trackId: track.id });
+        toast(message);
+      }
     },
     [toast]
   );
@@ -711,11 +748,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       startAt(q, ni);
     };
-    engine.onError = () => {
+    engine.onError = (message: string) => {
       const { queue: q, index: i } = stateRef.current;
-      const message = "Couldn't play this song — check your connection and try again";
-      setPlayback({ state: "error", message, trackId: q[i]?.id ?? null });
-      toast(message);
+      const msg = message || "Audio could not load";
+      setPlayback({ state: "error", message: msg, trackId: q[i]?.id ?? null });
+      if (!suppressToastRef.current) toast(msg);
     };
   }, [armFrom, autoExtend, recordPlay, startAt, toast]);
 

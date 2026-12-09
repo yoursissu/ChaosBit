@@ -152,6 +152,7 @@ export interface ViewState {
     | "stats"
     | "settings"
     | "notifications"
+    | "about"
     | "spotify"
     | "youtube";
   id?: string;

@@ -214,7 +214,7 @@ class AudioEngine {
       el.addEventListener("error", () => {
         if (i === this.active && el.dataset.trackId) {
           const e = el.error;
-          this.onError?.(e ? `Audio could not load (code ${e.code})` : "Audio could not load");
+          this.onError?.(e ? (e.message || `Audio could not load (code ${e.code})`) : "Audio could not load");
         }
       });
     }
@@ -303,7 +303,13 @@ class AudioEngine {
             height: 1,
             playerVars: { autoplay: 0, controls: 0, rel: 0, modestbranding: 1, playsinline: 1 },
             events: {
-              onReady: () => resolve(),
+              onReady: () => {
+                try {
+                  const iframe = this.ytPlayer?.getIframe?.();
+                  if (iframe) iframe.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+                } catch { /* ignore */ }
+                resolve();
+              },
               onStateChange: (e: { data: number }) => {
                 if (e.data === 0) {
                   this.stopClock();
@@ -361,7 +367,7 @@ class AudioEngine {
     el.addEventListener("error", () => {
       if (this.directMode && this.directEl?.dataset.trackId) {
         const e = this.directEl.error;
-        this.onError?.(e ? `Audio could not load (code ${e.code})` : "Audio could not load");
+        this.onError?.(e ? (e.message || `Audio could not load (code ${e.code})`) : "Audio could not load");
       }
     });
     el.addEventListener("loadedmetadata", () => {
@@ -384,6 +390,7 @@ class AudioEngine {
       this.ytMode = true;
       this.directMode = false;
       this.slots.forEach((s) => s.el.pause());
+      try { this.directEl?.pause(); } catch { /* ignore */ }
       this.current = track;
       this.ytVideoId = ytId;
       this.silenceSince = null;
@@ -402,8 +409,14 @@ class AudioEngine {
     this.ytMode = false;
     this.directMode = false;
     try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
+    try { this.directEl?.pause(); } catch { /* ignore */ }
     const ctx = this.ensureContext();
-    if (ctx.state === "suspended") await ctx.resume();
+    if (ctx.state === "suspended") {
+      try { await ctx.resume(); } catch (e) { this.onError?.(e instanceof Error ? e.message : "AudioContext could not resume"); }
+    }
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.onError?.("AudioContext is suspended — tap play to resume");
+    }
     const slot = this.slots[this.active];
     const changed = slot.el.dataset.trackId !== track.id;
     if (changed) {
@@ -435,8 +448,10 @@ class AudioEngine {
   async playDirect(track: Track, autoplay = true) {
     this.ytMode = false;
     try { this.ytPlayer?.pauseVideo?.(); } catch { /* ignore */ }
+    this.slots.forEach((s) => { try { s.el.pause(); } catch { /* ignore */ } });
     const ctx = this.ctx; // may be null; direct playback does not require graph
-    if (ctx && ctx.state === "suspended") { try { await ctx.resume(); } catch { /* ignore */ } }
+    if (ctx && ctx.state === "suspended") { try { await ctx.resume(); } catch (e) { this.onError?.(e instanceof Error ? e.message : "AudioContext could not resume"); } }
+    if (ctx && ctx.state === "suspended") this.onError?.("AudioContext is suspended — tap play to resume");
     const el = this.ensureDirect();
     const changed = el.dataset.trackId !== track.id;
     if (changed) {

@@ -839,10 +839,13 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
     let videoId: string | null = force ? null : cachedVideoId(track);
     let searchInstance: string | null = null;
     if (!videoId) {
-      const searchOrder = sortInstances(instances, "search");
+      const sortedSearch = sortInstances(instances, "search");
+      const searchOrder = custom && sortedSearch.includes(custom)
+        ? [custom, ...sortedSearch.filter((x) => x !== custom)]
+        : sortedSearch;
       for (let i = 0; i < searchOrder.length; i++) {
         const instance = searchOrder[i];
-        if (isInCooldown(instance)) {
+        if (isInCooldown(instance) && instance !== custom) {
           diag.attempts.push({ stage: "search", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
         } else {
           const id = await searchPiped(instance, track, diag);
@@ -893,7 +896,8 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
     // Streams stage: Piped.
     let stream: TrackStream | null = null;
     const streamsOrder: string[] = [];
-    if (searchInstance && instances.includes(searchInstance)) streamsOrder.push(searchInstance);
+    if (custom && instances.includes(custom) && !streamsOrder.includes(custom)) streamsOrder.push(custom);
+    if (searchInstance && instances.includes(searchInstance) && !streamsOrder.includes(searchInstance)) streamsOrder.push(searchInstance);
     for (const inst of sortInstances(instances, "streams")) {
       if (!streamsOrder.includes(inst)) streamsOrder.push(inst);
     }
@@ -904,7 +908,7 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
 
     for (let i = 0; i < streamsOrder.length; i++) {
       const instance = streamsOrder[i];
-      if (isInCooldown(instance)) {
+      if (isInCooldown(instance) && instance !== custom) {
         diag.attempts.push({ stage: "streams", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
         continue;
       }
@@ -977,7 +981,7 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
     const httpErr = err as HttpError;
     let message = httpErr.message || "No playable stream";
     if (message === "NO_MATCH") message = "No playable stream found for this song";
-    if (message === "BLOCKED") message = "YouTube is blocking the song servers right now — try again in a while";
+    if (message === "BLOCKED") message = "All song servers are blocked by YouTube right now — tap Retry";
     if (message === "UNREACHABLE") message = "Song servers are unreachable — check your connection and tap Retry";
     if (message === "NO_STREAM") message = "No playable stream found for this song";
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Bell, Clock, Download, Music2, RefreshCw, X } from "lucide-react";
 import { useNotifications } from "../state/notifications";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { ReleaseNotes } from "./ReleaseNotes";
 import { PinnedUpdateCard } from "./PinnedUpdateCard";
 import { useUpdate } from "../state/update";
@@ -27,6 +28,7 @@ export function Notifications() {
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const { navigate, playTracks, toast } = useApp();
+  const { t } = useI18n();
   const { check } = useUpdate();
 
   useEffect(() => {
@@ -105,9 +107,9 @@ export function Notifications() {
           </button>
 
           <div className="notif-header">
-            <span className="notif-title">Notifications</span>
+            <span className="notif-title">{t("notifications.title")}</span>
             <span className="notif-pill" aria-label={`${unread} unread`}>{unread}</span>
-            <button className="notif-markall" onClick={markAll}>Mark all read</button>
+            <button className="notif-markall" onClick={markAll}>{t("notifications.markAllRead")}</button>
           </div>
 
           <div className="notif-tabs" role="tablist" aria-label="Notification tabs">
@@ -117,7 +119,7 @@ export function Notifications() {
               className={`notif-tab ${tab === "new" ? "active" : ""}`}
               onClick={() => setTab("new")}
             >
-              What's New
+              {t("notifications.whatsNew")}
               <span className="tab-pill pink">{unread}</span>
             </button>
             <button
@@ -126,7 +128,7 @@ export function Notifications() {
               className={`notif-tab ${tab === "catalogue" ? "active" : ""}`}
               onClick={() => { setTab("catalogue"); void refreshCatalogue(); }}
             >
-              Catalogue
+              {t("notifications.catalogue")}
               <span className="tab-pill violet">v2.1</span>
             </button>
             <span className={`tab-underline ${tab}`} />
@@ -156,7 +158,7 @@ export function Notifications() {
                 ) : releases.length === 0 ? (
                   <div className="notif-empty">
                     <span className="notif-empty-icon" aria-hidden="true">♪</span>
-                    <p>No new releases yet</p>
+                    <p>{t("notifications.noReleases")}</p>
                   </div>
                 ) : (
                   releases.map((r) => (
@@ -192,7 +194,7 @@ export function Notifications() {
               <div className="tab-content">
                 {catalogueStatus === "error" && versions.length === 0 ? (
                   <div className="notif-empty">
-                    <p>Couldn't load versions — check your connection and try again</p>
+                    <p>{t("notifications.couldNotLoad")}</p>
                     <button className="pill-btn" onClick={() => void refreshCatalogue(true)}>
                       <RefreshCw size={14} /> Retry
                     </button>

@@ -18,6 +18,7 @@ import {
   Moon,
 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
+import { useI18n } from "../i18n";
 import { formatTime } from "../lib/utils";
 import { Visualizer } from "./Visualizer";
 import { AudioPipeline } from "./AudioPipeline";
@@ -46,6 +47,7 @@ export function PlayerBar() {
     retryPlayback,
   } = useApp();
   const snap = usePlayback();
+  const { t } = useI18n();
   const [sleepOpen, setSleepOpen] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
   const touchStartY = useRef<number | null>(null);
@@ -83,9 +85,9 @@ export function PlayerBar() {
         </button>
         <div className="now-text">
           <button className="now-title" onClick={() => setNowPlayingOpen(true)} title={currentTrack?.title}>
-            {currentTrack?.title ?? "Nothing playing"}
+            {currentTrack?.title ?? t("player.nothingPlaying")}
           </button>
-          <span className="now-artist">{currentTrack?.artist ?? "Pick a track to start the orbit"}</span>
+          <span className="now-artist">{currentTrack?.artist ?? t("player.pickTrack")}</span>
           {playback.state === "loading" && currentTrack && (
             <span className="now-status loading" role="status">
               Loading full song…
@@ -95,7 +97,7 @@ export function PlayerBar() {
             <span className="now-status error" role="alert">
               Couldn't play this song
               <button className="status-retry" onClick={retryPlayback}>
-                Retry
+                {t("common.retry")}
               </button>
             </span>
           )}

@@ -12,6 +12,8 @@ import { QueuePanel } from "./components/QueuePanel";
 import { Equalizer } from "./components/Equalizer";
 import { LogoMark } from "./components/Logo";
 import { AccountMenu } from "./components/AccountMenu";
+import { ProfileDropdown } from "./components/ProfileDropdown";
+import { ProfileSettings } from "./components/ProfileSettings";
 import { Notifications } from "./components/Notifications";
 import { Explore, Home } from "./views/Home";
 import { SearchView } from "./views/Search";
@@ -23,6 +25,7 @@ import { SpotifyView } from "./views/SpotifyView";
 import { YouTubeView } from "./views/YouTubeView";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
+import { AboutView } from "./views/AboutView";
 import { NotificationsView } from "./views/NotificationsView";
 import { UpdatePopup } from "./components/UpdatePopup";
 
@@ -40,6 +43,7 @@ const TITLES: Record<string, string> = {
   spotify: "Spotify",
   youtube: "YouTube Music",
   settings: "Settings",
+  about: "About Us",
   notifications: "All Notifications",
 };
 
@@ -48,6 +52,8 @@ function TopBar() {
   const [term, setTerm] = useState("");
   // Always closed on launch. Only the header controls below ever open it.
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const viewKey = `${view.type}-${view.id ?? view.query ?? ""}`;
   const lastViewKey = useRef(viewKey);
@@ -59,6 +65,8 @@ function TopBar() {
     if (lastViewKey.current === viewKey) return;
     lastViewKey.current = viewKey;
     setMenuOpen(false);
+    setProfileOpen(false);
+    setProfileSettingsOpen(false);
   }, [viewKey]);
 
   const submit = (event: React.FormEvent) => {
@@ -112,8 +120,9 @@ function TopBar() {
         <Notifications />
         <button
           className="account-btn"
-          onClick={() => setMenuOpen((open) => !open)}
-          aria-expanded={menuOpen}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setProfileOpen((open) => !open)}
+          aria-expanded={profileOpen}
           aria-label={account ? `Account menu — signed in as ${account.name}` : "Account menu"}
           title={account ? account.name : "Account menu"}
         >
@@ -128,6 +137,12 @@ function TopBar() {
       </div>
       </header>
       <AccountMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <ProfileDropdown
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        onProfileSettings={() => setProfileSettingsOpen(true)}
+      />
+      <ProfileSettings open={profileSettingsOpen} onClose={() => setProfileSettingsOpen(false)} />
     </>
   );
 }
@@ -159,6 +174,8 @@ export default function App() {
         return <StatsView />;
       case "settings":
         return <SettingsView />;
+      case "about":
+        return <AboutView />;
       case "notifications":
         return <NotificationsView />;
       case "spotify":

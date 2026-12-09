@@ -186,6 +186,22 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
       const entries = await fetchCatalogue();
       setCatalogue(entries);
       setCatalogueStatus("ready");
+      // When release notifications are disabled, keep every version read so no
+      // What's New badge or entry is created.
+      let releaseNotif = true;
+      try {
+        releaseNotif = localStorage.getItem("chaosbit:about:releaseNotifications:v1") !== "false";
+      } catch {
+        releaseNotif = true;
+      }
+      if (!releaseNotif) {
+        setVersionsRead((prev) => {
+          const next = new Set(prev);
+          entries.forEach((entry) => next.add(entry.version));
+          saveVersionsRead(next);
+          return next;
+        });
+      }
       if (firstLoad) {
         // History the device has never seen must not inflate the badge.
         setVersionsRead((prev) => {

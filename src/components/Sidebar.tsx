@@ -15,14 +15,15 @@ import {
   Download,
 } from "lucide-react";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { useInstallPrompt } from "../lib/install";
 import { Wordmark } from "./Logo";
 
 const NAV = [
-  { type: "home" as const, label: "Home", icon: Home },
-  { type: "search" as const, label: "Search", icon: Search },
-  { type: "explore" as const, label: "Explore", icon: Compass },
-  { type: "library" as const, label: "Library", icon: Library },
+  { type: "home" as const, key: "nav.home", icon: Home },
+  { type: "search" as const, key: "nav.search", icon: Search },
+  { type: "explore" as const, key: "nav.explore", icon: Compass },
+  { type: "library" as const, key: "nav.library", icon: Library },
 ];
 
 export function Sidebar() {
@@ -39,6 +40,7 @@ export function Sidebar() {
     sleepEndsAt,
     deletePlaylist,
   } = useApp();
+  const { t } = useI18n();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -66,7 +68,7 @@ export function Sidebar() {
             onClick={() => navigate({ type: item.type })}
           >
             <item.icon size={18} />
-            <span>{item.label}</span>
+            <span>{t(item.key)}</span>
           </button>
         ))}
       </nav>
@@ -78,7 +80,7 @@ export function Sidebar() {
           onClick={() => navigate({ type: "liked" })}
         >
           <Heart size={17} />
-          <span>Liked Songs</span>
+          <span>{t("nav.likedSongs")}</span>
           <em>{liked.length}</em>
         </button>
         <button
@@ -86,7 +88,7 @@ export function Sidebar() {
           onClick={() => navigate({ type: "downloads" })}
         >
           <CloudDownload size={17} />
-          <span>Offline</span>
+          <span>{t("nav.offline")}</span>
           <em>{Object.keys(downloads).length}</em>
         </button>
         <button
@@ -94,7 +96,7 @@ export function Sidebar() {
           onClick={() => navigate({ type: "library", query: "local" })}
         >
           <FolderOpen size={17} />
-          <span>Local files</span>
+          <span>{t("nav.localFiles")}</span>
           <em>{localTracks.length}</em>
         </button>
         <button
@@ -102,7 +104,7 @@ export function Sidebar() {
           onClick={() => navigate({ type: "stats" })}
         >
           <Activity size={17} />
-          <span>Listening stats</span>
+          <span>{t("nav.stats")}</span>
         </button>
       </div>
 
@@ -192,7 +194,7 @@ export function Sidebar() {
         </button>
         <button className={`nav-item ${view.type === "settings" ? "active" : ""}`} onClick={() => navigate({ type: "settings" })}>
           <SettingsIcon size={17} />
-          <span>Settings</span>
+          <span>{t("nav.settings")}</span>
         </button>
       </div>
     </aside>
@@ -201,6 +203,7 @@ export function Sidebar() {
 
 export function MobileNav() {
   const { view, navigate } = useApp();
+  const { t } = useI18n();
 
   return (
     <nav className="mobile-nav">
@@ -211,7 +214,7 @@ export function MobileNav() {
           onClick={() => navigate({ type: item.type })}
         >
           <item.icon size={20} />
-          <span>{item.label}</span>
+          <span>{t(item.key)}</span>
         </button>
       ))}
     </nav>

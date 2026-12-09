@@ -104,7 +104,14 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       const saved = readNotice();
       if (saved && !cancelled) await accept(saved);
-      if (cancelled || !dueForCheck()) return;
+      // Automatic check only runs when the user has not disabled it.
+      let autoCheck = true;
+      try {
+        autoCheck = localStorage.getItem("chaosbit:about:autoCheck:v1") !== "false";
+      } catch {
+        autoCheck = true;
+      }
+      if (cancelled || !autoCheck || !dueForCheck()) return;
       timer = window.setTimeout(() => {
         if (!cancelled) void check();
       }, 2500);

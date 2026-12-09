@@ -12,12 +12,22 @@ import {
 import { engine, type EngineSnapshot } from "../audio/engine";
 import type { Playlist, Quality, RepeatMode, Settings, Track, ViewState } from "../types";
 import { extractPalette, shuffleArray, uid } from "../lib/utils";
+import { getUserId, getGuestName, setGuestName } from "../lib/userId";
+import { logEvent } from "../lib/appLog";
+import {
+  getXP,
+  awardListeningXP,
+  awardLikeXP,
+  awardPlaylistCreateXP,
+  awardPlaylistAddXP,
+  awardSignInXP,
+} from "../lib/levels";
 import { deleteDownload, listDownloads, saveDownload } from "../lib/db";
 import { useNetwork, type NetworkState } from "../lib/network";
 import { lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
-import { clearInstanceHealth, clearStreamCache, resolveTrackStream } from "../lib/streams";
+import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, resolveTrackStream } from "../lib/streams";
 import {
   adoptSyncCode,
   cloudConfigured,
@@ -267,6 +277,10 @@ interface AppContextValue {
   linkSyncCode: (code: string) => boolean;
   authConfigured: boolean;
   account: AuthUser | null;
+  userId: string;
+  displayName: string;
+  setDisplayName: (name: string) => boolean;
+  xp: number;
   signInWithGoogle: () => Promise<void>;
   signOutAccount: () => Promise<void>;
   /** Sign out, then reopen the Google account chooser. */
@@ -326,6 +340,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [syncCode, setSyncCode] = useState(getSyncCode);
   const [lastSync, setLastSync] = useState<number | null>(readLastSync);
   const [account, setAccount] = useState<AuthUser | null>(() => readSession()?.user ?? null);
+  const [userId] = useState<string>(() => getUserId());
+  const [guestName, setGuestNameState] = useState<string>(() => getGuestName());
+  const [xp, setXp] = useState<number>(() => getXP());
   const [follows, setFollows] = useState<string[]>(restored.follows);
   const [playLog, setPlayLog] = useState<PlayEvent[]>(restored.playLog);
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
@@ -337,10 +354,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unshuffled = useRef<Track[] | null>(null);
   const sleepArmedIndex = useRef(-1);
   const trackStartRef = useRef<number>(Date.now());
+  const currentPlayAwardedRef = useRef<boolean>(false);
   const stateRef = useRef({ queue, index, settings, downloads });
   stateRef.current = { queue, index, settings, downloads };
 
   const currentTrack = queue[index] ?? null;
+  const displayName = account?.name ?? guestName;
   const view = navStack[navStack.length - 1];
 
   const network = useNetwork();
@@ -361,6 +380,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3200);
   }, []);
 
+  useEffect(() => {
+    if (!account) return;
+    const res = awardSignInXP();
+    if (res.awarded > 0 && res.level) {
+      setXp(res.level.total);
+      if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
+    }
+  }, [account, toast]);
+
   // Finish a Google sign-in redirect (?code=…) exactly once per page load.
   useEffect(() => {
     let cancelled = false;
@@ -375,6 +403,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       setAccount(outcome.user);
       setLastSync(null);
+      logEvent("General", `Signed in as ${outcome.user.email}`);
       toast(`Signed in as ${outcome.user.email}`);
     })();
     return () => {
@@ -545,26 +574,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
             suppressToastRef.current = false;
           }
         }
-        // YouTube fallback (official embed only) when configured.
+        // Last-resort YouTube iframe fallback when no stream URL resolved.
+        suppressToastRef.current = true;
+        const diag = getLastResolveDiagnostic();
+        const candidateIds: string[] = [];
+        if (diag?.videoId) candidateIds.push(diag.videoId);
         if (youTubeConfigured()) {
           try {
             const res = await searchYouTube(`${track.title} ${track.artist}`, 1);
-            if (res[0]?.id) {
-              backendRef.current = "youtube";
-              await engine.play({ ...track, youtubeId: res[0].id });
-              if (await confirmPlaying(15000)) {
-                if (attemptRef.current !== myAttempt) return;
-                setPlayback({ state: "playing", message: null, trackId: track.id });
-                return;
-              }
-            }
+            if (res[0]?.id && !candidateIds.includes(res[0].id)) candidateIds.push(res[0].id);
           } catch {
-            /* fall through to the error state */
+            /* ignore */
           }
         }
+        for (const ytId of candidateIds) {
+          try {
+            backendRef.current = "youtube";
+            await engine.play({ ...track, youtubeId: ytId });
+            if (await confirmPlaying(15000)) {
+              if (attemptRef.current !== myAttempt) return;
+              setPlayback({ state: "playing", message: null, trackId: track.id });
+              return;
+            }
+          } catch {
+            /* try next candidate */
+          }
+        }
+        suppressToastRef.current = false;
 
         let message = raw || "Playback failed";
-        if (/did not start/i.test(raw)) message = "Stream did not start — tap Retry";
+        if (/All song servers are blocked|BLOCKED/i.test(raw)) message = "All song servers are blocked by YouTube right now — tap Retry";
+        else if (/did not start/i.test(raw)) message = "Stream did not start — tap Retry";
+        else if (/No playable stream|NO_STREAM|NO_MATCH|No stream found/i.test(raw)) message = "No stream found for this song";
         else if (/No matching/i.test(raw)) message = "No match found for this song";
         else if (/unreachable|Instance answered|timed out/i.test(raw)) message = "Piped is unreachable — tap Retry";
         else if (/expired|403/i.test(raw)) message = "Stream link expired — getting a fresh one";
@@ -599,6 +640,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recordPlay(working[i]);
       void playResolved(working[i]);
       trackStartRef.current = Date.now();
+      currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: working[i].title, artist: working[i].artist, album: working[i].album, duration: working[i].duration });
       armFrom(working, i, stateRef.current.settings.repeat);
       setMiniPlayerHidden(false);
@@ -618,6 +660,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recordPlay(mapped[i]);
       void playResolved(mapped[i]);
       trackStartRef.current = Date.now();
+      currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: mapped[i].title, artist: mapped[i].artist, album: mapped[i].album, duration: mapped[i].duration });
       armFrom(mapped, i, stateRef.current.settings.repeat);
       setMiniPlayerHidden(false);
@@ -648,7 +691,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [startAt]);
 
   const next = useCallback(() => {
-    const { queue: q, index: i, settings: s } = stateRef.current;
+    const { queue: q, index: i } = stateRef.current;
+    awardListeningIfNeeded(q[i], Date.now() - trackStartRef.current);
+    const { settings: s } = stateRef.current;
     if (!q.length) return;
     const ni = nextIndexFor(q, i, s.repeat);
     if (ni === -1) {
@@ -659,7 +704,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [startAt]);
 
   const prev = useCallback(() => {
-    const { queue: q, index: i, settings: s } = stateRef.current;
+    const { queue: q, index: i } = stateRef.current;
+    awardListeningIfNeeded(q[i], Date.now() - trackStartRef.current);
+    const { settings: s } = stateRef.current;
     if (!q.length) return;
     const curTime = engine.getSnapshot().time;
     if (curTime > 3) {
@@ -708,6 +755,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { queue: q, index: i } = stateRef.current;
       const cur = q[i];
       if (cur) void scrobbleTrack({ title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration }, trackStartRef.current);
+      awardListeningIfNeeded(cur, 30000);
       const { settings: s } = stateRef.current;
       const ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
@@ -723,6 +771,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setIndex(ni);
       recordPlay(q[ni]);
       trackStartRef.current = Date.now();
+      currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: q[ni].title, artist: q[ni].artist, album: q[ni].album, duration: q[ni].duration });
       armFrom(q, ni, s.repeat);
     };
@@ -733,9 +782,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (s.repeat === "one") {
         engine.restart();
         recordPlay(cur);
+        awardListeningIfNeeded(cur, 30000);
+        currentPlayAwardedRef.current = false;
+        trackStartRef.current = Date.now();
         return;
       }
       if (cur) void scrobbleTrack({ title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration }, trackStartRef.current);
+      awardListeningIfNeeded(cur, 30000);
       const ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
         if (s.autoPlay) {
@@ -753,6 +806,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { queue: q, index: i } = stateRef.current;
       const msg = message || "Audio could not load";
       setPlayback({ state: "error", message: msg, trackId: q[i]?.id ?? null });
+      logEvent("Playback", msg, "error");
       if (!suppressToastRef.current) toast(msg);
     };
   }, [armFrom, autoExtend, recordPlay, startAt, toast]);
@@ -867,6 +921,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSettings((s) => ({ ...s, ...patch }));
   }, []);
 
+  const setDisplayName = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        toast("Display name cannot be empty");
+        return false;
+      }
+      if (!account) {
+        setGuestName(trimmed);
+        setGuestNameState(trimmed);
+      }
+      toast("Profile saved");
+      return true;
+    },
+    [account, toast]
+  );
+
+  const awardListeningIfNeeded = useCallback(
+    (track: Track | null | undefined, elapsedMs: number) => {
+      if (!track || currentPlayAwardedRef.current) return;
+      if (elapsedMs < 30000) return;
+      currentPlayAwardedRef.current = true;
+      const res = awardListeningXP(10);
+      if (res.awarded > 0 && res.level) {
+        setXp(res.level.total);
+        if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
+      }
+    },
+    [toast]
+  );
+
   const toggleShuffle = useCallback(() => {
     const { queue: q, index: i, settings: s } = stateRef.current;
     const on = !s.shuffle;
@@ -907,6 +992,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return list.filter((t) => t.id !== track.id);
         }
         toast(`Liked “${track.title}”`);
+        const res = awardLikeXP(track.id);
+        if (res.awarded > 0 && res.level) {
+          setXp(res.level.total);
+          if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
+        }
         return [track, ...list];
       });
     },
@@ -927,6 +1017,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       setPlaylists((p) => [pl, ...p]);
       toast(`Created playlist “${pl.name}”`);
+      const res = awardPlaylistCreateXP();
+      if (res.awarded > 0 && res.level) {
+        setXp(res.level.total);
+        if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
+      }
       return pl;
     },
     [toast]
@@ -942,15 +1037,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addTrackToPlaylist = useCallback(
     (playlistId: string, track: Track) => {
+      let added = false;
       setPlaylists((p) =>
         p.map((pl) => {
           if (pl.id !== playlistId) return pl;
           if (pl.tracks.some((t) => t.id === track.id)) return pl;
+          added = true;
           return { ...pl, tracks: [...pl.tracks, track], cover: pl.cover ?? track.artwork };
         })
       );
       const name = playlists.find((p) => p.id === playlistId)?.name ?? "playlist";
       toast(`Added to “${name}”`);
+      if (added) {
+        const res = awardPlaylistAddXP(playlistId, track.id);
+        if (res.awarded > 0 && res.level) {
+          setXp(res.level.total);
+          if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
+        }
+      }
     },
     [playlists, toast]
   );
@@ -1422,6 +1526,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signOutAccount = useCallback(async () => {
     await signOutSession();
     setAccount(null);
+    logEvent("General", "Signed out");
     toast("Signed out");
   }, [toast]);
 
@@ -1483,6 +1588,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       linkSyncCode,
       authConfigured,
       account,
+      userId,
+      displayName,
+      setDisplayName,
+      xp,
       signInWithGoogle,
       signOutAccount,
       switchGoogleAccount,
@@ -1537,7 +1646,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode,       account, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,

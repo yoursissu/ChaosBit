@@ -1,7 +1,7 @@
 {
   "name": "chaosbit",
   "private": true,
-  "version": "1.2.3",
+  "version": "1.2.5",
   "type": "module",
   "description": "ChaosBit — a cosmic music streaming experience",
   "scripts": {
@@ -33,4 +33,3 @@
     "esbuild@0.21.5": true
   }
 }
-

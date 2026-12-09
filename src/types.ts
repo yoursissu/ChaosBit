@@ -164,7 +164,8 @@ export interface ViewState {
     | "notifications"
     | "about"
     | "spotify"
-    | "youtube";
+    | "youtube"
+    | "room";
   id?: string;
   query?: string;
   title?: string;

@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   UserRound,
+  Users,
 } from "lucide-react";
 import { useApp } from "../state/store";
 import type { Quality } from "../types";
@@ -22,7 +23,6 @@ const TIER_LABEL: Record<Quality, string> = { high: "High", balanced: "Medium", 
 export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
   const {
     liked,
-    downloads,
     localTracks,
     history,
     navigate,
@@ -36,6 +36,7 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
     switchGoogleAccount,
     toast,
     audioTier,
+    room,
   } = useApp();
   const [confirmLogout, setConfirmLogout] = useState(false);
 
@@ -90,13 +91,13 @@ export function AccountMenu({ open, onClose }: { open: boolean; onClose: () => v
           </span>
           <ChevronRight size={16} className="qt-chev" />
         </button>
-        <button className="quick-tile offline" role="menuitem" onClick={() => go(() => navigate({ type: "downloads" }))}>
+        <button className="quick-tile roomdao" role="menuitem" onClick={() => go(() => navigate({ type: "room" }))}>
           <span className="qt-ico">
-            <CloudDownload size={20} />
+            <Users size={20} />
           </span>
           <span className="qt-text">
-            <strong>Offline</strong>
-            <em>{Object.keys(downloads).length} saved</em>
+            <strong>Room Dao</strong>
+            <em>{room.mode === "hosting" ? `Hosting · ${room.code}` : room.mode === "joined" ? `In room ${room.code} · with ${room.hostName}` : "No room"}</em>
           </span>
           <ChevronRight size={16} className="qt-chev" />
         </button>

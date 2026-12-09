@@ -29,6 +29,8 @@ import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobb
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
 import { bgStart, bgStop, bgUpdate, bgRequestNotificationsPermission, bgAddControlListener, bgAddFocusListener } from "../lib/backgroundAudio";
+import { supabase, genRoomCode, channelName } from "../lib/room";
+import type { RoomMember, RoomPlayback } from "../lib/room";
 import {
   adoptSyncCode,
   cloudConfigured,
@@ -334,6 +336,11 @@ interface AppContextValue {
   signOutAccount: () => Promise<void>;
   /** Sign out, then reopen the Google account chooser. */
   switchGoogleAccount: () => Promise<void>;
+  room: { mode: "none" | "hosting" | "joined"; code: string; hostName: string; hostUserId: string; members: RoomMember[]; hostPlayback: RoomPlayback | null; outOfSync: boolean };
+  createRoom: () => void;
+  joinRoom: (code: string) => void;
+  leaveRoom: () => void;
+  resyncRoom: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -396,6 +403,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [follows, setFollows] = useState<string[]>(restored.follows);
   const [playLog, setPlayLog] = useState<PlayEvent[]>(restored.playLog);
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
+  const [roomMode, setRoomMode] = useState<"none" | "hosting" | "joined">("none");
+  const [roomCode, setRoomCode] = useState("");
+  const [roomHostName, setRoomHostName] = useState("");
+  const [roomHostUserId, setRoomHostUserId] = useState("");
+  const [roomMembers, setRoomMembers] = useState<RoomMember[]>([]);
+  const [roomHostPlayback, setRoomHostPlayback] = useState<RoomPlayback | null>(null);
+  const [roomOutOfSync, setRoomOutOfSync] = useState(false);
+  const roomChannelRef = useRef<any>(null);
+  const roomHeartbeatRef = useRef<number>(0);
+  const roomIsHostRef = useRef(false);
+  const roomHostUserIdRef = useRef("");
+  const roomFollowingRef = useRef(false);
   const [playback, setPlayback] = useState<PlaybackStatus>({ state: "idle", message: null, trackId: null });
   const backendRef = useRef<"engine" | "youtube">("engine");
   const suppressToastRef = useRef(false);
@@ -420,6 +439,169 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const view = navStack[navStack.length - 1];
 
   const network = useNetwork();
+
+  const followHostPlayback = useCallback(async (msg: RoomPlayback) => {
+    if (roomIsHostRef.current) return;
+    const ct = currentTrack;
+    if (msg.track && (!ct || ct.id !== msg.track.id)) {
+      // resolve stream
+      try {
+        const { resolveTrackStream } = await import("../lib/streams");
+        const t: Track = {
+          id: msg.track.id,
+          title: msg.track.title,
+          artist: msg.track.artist,
+          album: msg.track.album ?? "",
+          artwork: msg.track.artwork ?? "",
+          duration: msg.track.duration ?? 0,
+          src: "",
+          youtubeId: msg.track.youtubeId,
+        };
+        const resolved = await resolveTrackStream(t);
+        if (!resolved) { toast("Could not load the host's track — staying for the next one"); return; }
+        const trackWithSrc = { ...t, src: resolved.url, mimeType: resolved.mimeType } as any;
+        playTracks([trackWithSrc], 0, "Room");
+      } catch {
+        toast("Could not load the host's track — staying for the next one");
+      }
+    }
+    // playing state
+    roomFollowingRef.current = true;
+    const snap = engine.getSnapshot();
+    if (msg.playing && !snap.playing) engine.playCurrent();
+    if (!msg.playing && snap.playing) engine.pause();
+    // seek if drift > 3s
+    const hostPos = msg.positionSeconds + (Date.now() - msg.sentAt) / 1000;
+    const curPos = snap.time ?? 0;
+    if (Math.abs(hostPos - curPos) > 3) {
+      engine.seek(hostPos);
+    }
+    setTimeout(() => { roomFollowingRef.current = false; }, 0);
+  }, [currentTrack]);
+
+  const createRoom = useCallback(() => {
+    if (!supabase) { toast("Rooms need Supabase configured"); return; }
+    if (!network.online) { toast("Rooms need the internet"); return; }
+    const code = genRoomCode();
+    roomIsHostRef.current = true;
+    const ch = supabase.channel(channelName(code), { config: { presence: { key: getUserId() } } });
+    roomChannelRef.current = ch;
+    ch.on("presence", { event: "sync" }, () => {
+      const state = ch.presenceState();
+      const members: RoomMember[] = [];
+      Object.keys(state).forEach((k) => {
+        const arr = state[k] as any[];
+        if (arr && arr.length) {
+          const p = arr[0];
+          members.push({ userId: p.userId, name: p.name, host: p.userId === getUserId() });
+        }
+      });
+      setRoomMembers(members);
+    });
+    ch.on("broadcast", { event: "playback" }, () => { /* host ignores own */ });
+    ch.subscribe(async (status: string) => {
+      if (status === "SUBSCRIBED") {
+        await ch.track({ userId: getUserId(), name: getGuestName(), host: true });
+        roomHostUserIdRef.current = getUserId();
+        setRoomMode("hosting");
+        setRoomCode(code);
+        setRoomHostName(getGuestName());
+        setRoomHostUserId(getUserId());
+        toast(`Room ${code} created`);
+      }
+    });
+    // heartbeat
+    roomHeartbeatRef.current = window.setInterval(() => {
+      if (!roomIsHostRef.current) return;
+      const ct = currentTrack;
+      const snap = engine.getSnapshot();
+      const msg: RoomPlayback = {
+        track: ct ? { id: ct.id, title: ct.title, artist: ct.artist, album: ct.album, artwork: ct.artwork, duration: ct.duration, youtubeId: ct.youtubeId } : null,
+        positionSeconds: snap.time ?? 0,
+        playing: !!snap.playing,
+        sentAt: Date.now(),
+      };
+      ch.send({ type: "broadcast", event: "playback", payload: msg });
+    }, 5000);
+  }, [network.online, currentTrack]);
+
+  const joinRoom = useCallback((code: string) => {
+    if (!supabase) { toast("Rooms need Supabase configured"); return; }
+    if (!network.online) { toast("Rooms need the internet"); return; }
+    const c = (code || "").toUpperCase().trim();
+    if (c.length !== 6) { toast("Enter a 6-letter code"); return; }
+    roomIsHostRef.current = false;
+    const ch = supabase.channel(channelName(c), { config: { presence: { key: getUserId() } } });
+    roomChannelRef.current = ch;
+    ch.on("presence", { event: "sync" }, () => {
+      const state = ch.presenceState();
+      const members: RoomMember[] = [];
+      let hostName = "";
+      let hostId = "";
+      Object.keys(state).forEach((k) => {
+        const arr = state[k] as any[];
+        if (arr && arr.length) {
+          const p = arr[0];
+          const isHost = !!p.host;
+          members.push({ userId: p.userId, name: p.name, host: isHost });
+          if (isHost) { hostName = p.name; hostId = p.userId; }
+        }
+      });
+      setRoomMembers(members);
+      if (hostName) { setRoomHostName(hostName); setRoomHostUserId(hostId); roomHostUserIdRef.current = hostId; }
+    });
+    ch.on("broadcast", { event: "playback" }, (payload: any) => {
+      const msg = payload?.payload as RoomPlayback;
+      if (!msg) return;
+      setRoomHostPlayback(msg);
+      // follow logic
+      followHostPlayback(msg);
+    });
+    ch.on("presence", { event: "leave" }, (payload: any) => {
+      const left = payload?.key;
+      if (left && left === roomHostUserIdRef.current) {
+        toast("Host left the room");
+        leaveRoom();
+      }
+    });
+    ch.subscribe(async (status: string) => {
+      if (status === "SUBSCRIBED") {
+        await ch.track({ userId: getUserId(), name: getGuestName(), host: false });
+        setRoomMode("joined");
+        setRoomCode(c);
+        toast(`Joined room ${c}`);
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        toast("No room with that code — check the code and try again");
+        leaveRoom();
+      }
+    });
+  }, [network.online]);
+
+  const resyncRoom = useCallback(() => {
+    if (roomHostPlayback) {
+      roomFollowingRef.current = true;
+      void followHostPlayback(roomHostPlayback);
+      setRoomOutOfSync(false);
+      setTimeout(() => { roomFollowingRef.current = false; }, 0);
+    }
+  }, [roomHostPlayback, followHostPlayback]);
+
+  const leaveRoom = useCallback(() => {
+    if (roomChannelRef.current) {
+      try { roomChannelRef.current.unsubscribe(); } catch { /* ignore */ }
+      roomChannelRef.current = null;
+    }
+    if (roomHeartbeatRef.current) { window.clearInterval(roomHeartbeatRef.current); roomHeartbeatRef.current = 0; }
+    roomIsHostRef.current = false;
+    setRoomMode("none");
+    setRoomCode("");
+    setRoomHostName("");
+    setRoomHostUserId("");
+    setRoomMembers([]);
+    setRoomHostPlayback(null);
+    setRoomOutOfSync(false);
+  }, []);
+
   const stateRef = useRef({ queue, index, settings, downloads, network });
   stateRef.current = { queue, index, settings, downloads, network };
   // Per-network quality: Wi-Fi/Ethernet use their own ceiling, mobile data its own.
@@ -1703,6 +1885,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [currentTrack?.id, enginePlaying]);
 
+  useEffect(() => {
+    if (roomMode !== "hosting" || !roomChannelRef.current) return;
+    const ct = currentTrack;
+    const snap = engine.getSnapshot();
+    const msg: RoomPlayback = {
+      track: ct ? { id: ct.id, title: ct.title, artist: ct.artist, album: ct.album, artwork: ct.artwork, duration: ct.duration, youtubeId: ct.youtubeId } : null,
+             positionSeconds: snap.time ?? 0,
+      playing: !!snap.playing,
+      sentAt: Date.now(),
+    };
+    try { roomChannelRef.current.send({ type: "broadcast", event: "playback", payload: msg }); } catch { /* ignore */ }
+  }, [roomMode, currentTrack?.id, enginePlaying]);
+
   // Keep audio playing when backgrounded/screen locked: never pause. If the
   // AudioContext is suspended by the OS, fall back to the plain <audio> direct
   // path while backgrounded and restore the graph path on foreground return,
@@ -2252,6 +2447,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       importFiles,
       setSleepTimer,
       clearHistory,
+      room: { mode: roomMode, code: roomCode, hostName: roomHostName, hostUserId: roomHostUserId, members: roomMembers, hostPlayback: roomHostPlayback, outOfSync: roomOutOfSync },
+      createRoom,
+      joinRoom,
+      leaveRoom,
+      resyncRoom,
     }),
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
@@ -2262,6 +2462,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,
       addTrackToPlaylist, removeTrackFromPlaylist, downloadTrack, removeDownload, importFiles,
       setSleepTimer, clearHistory,
+      roomMode, roomCode, roomHostName, roomHostUserId, roomMembers, roomHostPlayback, roomOutOfSync,
+      createRoom, joinRoom, leaveRoom, resyncRoom,
     ]
   );
 

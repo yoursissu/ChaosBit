@@ -180,15 +180,40 @@ function readPersisted(): Persisted {
 }
 
 
-interface SessionState { queue: Track[]; index: number; time: number; }
+interface SessionState { queue: Track[]; index: number; positionSeconds: number; savedAt: number; }
 
 function readSessionState(): SessionState | null {
   try {
     const raw = localStorage.getItem("chaosbit:session:v1");
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SessionState>;
-    if (!Array.isArray(parsed.queue)) return null;
-    return { queue: parsed.queue as Track[], index: typeof parsed.index === "number" ? parsed.index : 0, time: typeof parsed.time === "number" ? parsed.time : 0 };
+    const parsed = JSON.parse(raw) as any;
+    if (!parsed || !Array.isArray(parsed.queue)) return null;
+    const queue = parsed.queue
+      .slice(0, 200)
+      .map((t: any) => {
+        if (!t || typeof t.id !== "string" || !t.id) return null;
+        return {
+          id: String(t.id),
+          title: String(t.title ?? ""),
+          artist: String(t.artist ?? ""),
+          album: String(t.album ?? ""),
+          artwork: String(t.artwork ?? ""),
+          duration: Number.isFinite(t.duration) ? Number(t.duration) : 0,
+          src: "",
+          youtubeId: typeof t.youtubeId === "string" ? t.youtubeId : undefined,
+          genre: typeof t.genre === "string" ? t.genre : undefined,
+        } as Track;
+      })
+      .filter((t: Track | null): t is Track => t !== null);
+    if (!queue.length) return null;
+    const index = Math.min(Math.max(0, Number(parsed.index) || 0), queue.length - 1);
+    const positionSeconds = Number.isFinite(parsed.positionSeconds)
+      ? Number(parsed.positionSeconds)
+      : Number.isFinite(parsed.time)
+        ? Number(parsed.time)
+        : 0;
+    const savedAt = Number.isFinite(parsed.savedAt) ? Number(parsed.savedAt) : Date.now();
+    return { queue, index, positionSeconds, savedAt };
   } catch {
     return null;
   }
@@ -371,7 +396,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const attemptRef = useRef(0);
   const mediaErrorRef = useRef<string | null>(null);
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
-  const resumePositionRef = useRef<number>(restoredSession?.time ?? 0);
+
   const sleepFadedRef = useRef(false);
   const wasPlayingBeforeFocusRef = useRef(false);
   const duckedRef = useRef(false);
@@ -498,6 +523,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const withOffline = useCallback((track: Track): Track => {
     const dl = stateRef.current.downloads[track.id];
     return dl ? { ...track, src: dl.url } : track;
+  }, []);
+
+  const persistSession = useCallback(() => {
+    try {
+      const { queue: q, index: i } = stateRef.current;
+      if (!q || !q.length) {
+        localStorage.removeItem("chaosbit:session:v1");
+        return;
+      }
+      const stable = q.slice(0, 200).map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        artwork: t.artwork,
+        duration: t.duration,
+        youtubeId: t.youtubeId,
+        genre: t.genre,
+      }));
+      const idx = Math.min(Math.max(0, i), stable.length - 1);
+      const pos = engine.getSnapshot().time || 0;
+      localStorage.setItem(
+        "chaosbit:session:v1",
+        JSON.stringify({ queue: stable, index: idx, positionSeconds: pos, savedAt: Date.now() })
+      );
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   const armFrom = useCallback(
@@ -761,6 +814,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const ni = nextIndexFor(q, i, s.repeat);
     if (ni === -1) {
       engine.pause();
+      try { localStorage.removeItem("chaosbit:session:v1"); } catch { /* ignore */ }
       return;
     }
     startAt(q, ni);
@@ -929,6 +983,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setQueue([]);
     setIndex(0);
     setContextLabel("");
+    try { localStorage.removeItem("chaosbit:session:v1"); } catch { /* ignore */ }
   }, []);
 
   /** Drops everything after the current track. The current track keeps playing. */
@@ -1327,6 +1382,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Persist session on queue/index changes (debounced).
+  useEffect(() => {
+    const id = window.setTimeout(() => persistSession(), 300);
+    return () => window.clearTimeout(id);
+  }, [queue, index, persistSession]);
+
+  // Persist session on pause.
+  useEffect(() => {
+    let last = engine.getSnapshot().playing;
+    const unsub = engine.subscribe(() => {
+      const playing = engine.getSnapshot().playing;
+      if (last && !playing) persistSession();
+      last = playing;
+    });
+    return () => { if (typeof unsub === "function") (unsub as () => void)(); };
+  }, [persistSession]);
+
+  // Persist session on background / close.
+  useEffect(() => {
+    const save = () => persistSession();
+    const onVis = () => { if (document.visibilityState === "hidden") save(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", save);
+    let remove: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { App } = await import("@capacitor/app");
+        const h = await App.addListener("appStateChange", (s: { isActive: boolean }) => {
+          if (!s.isActive) save();
+        });
+        remove = () => h.remove();
+      } catch {
+        /* web: no capacitor app plugin */
+      }
+    })();
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", save);
+      remove?.();
+    };
+  }, [persistSession]);
+
   // Native background playback service: keep the process alive, audio focus.
   useEffect(() => {
     const offCtrl = bgAddControlListener((e) => {
@@ -1517,25 +1614,65 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => engine.setEq(settings.eqGains, settings.eqEnabled), [settings.eqGains, settings.eqEnabled]);
   useEffect(() => engine.setNormalize(settings.normalize), [settings.normalize]);
 
-  // Resume the last session on launch.
+  // Restore the last session on launch, staying PAUSED.
   useEffect(() => {
-    if (!queue.length) return;
-    const track = queue[index];
-    if (!track) return;
-    void playResolved(track);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Seek to the saved position once playback actually starts.
-  useEffect(() => {
-    const unsub = engine.subscribe(() => {
-      const snap = engine.getSnapshot();
-      if (snap.playing && resumePositionRef.current > 0) {
-        engine.seek(resumePositionRef.current);
-        resumePositionRef.current = 0;
+    if (!restoredSession || !restoredSession.queue.length) return;
+    let cancelled = false;
+    (async () => {
+      const age = Date.now() - (restoredSession.savedAt || Date.now());
+      const ageOk = age < 7 * 24 * 60 * 60 * 1000;
+      const basePos = ageOk ? (restoredSession.positionSeconds || 0) : 0;
+      const q = restoredSession.queue;
+      const idx = Math.min(Math.max(0, restoredSession.index || 0), q.length - 1);
+      setQueue(q);
+      setIndex(idx);
+      const tryLoad = async (i: number): Promise<boolean> => {
+        if (cancelled || i >= q.length) return false;
+        const track = q[i];
+        let pos = i === idx ? basePos : 0;
+        if (track.duration && pos > track.duration - 10) pos = 0;
+        if (pos < 0 || !Number.isFinite(pos)) pos = 0;
+        const cached = stateRef.current.downloads[track.id];
+        if (cached?.url) {
+          try {
+            backendRef.current = "engine";
+            await engine.play({ ...track, src: cached.url }, false);
+            await new Promise((r) => setTimeout(r, 700));
+            if (cancelled) return true;
+            if (pos > 0) engine.seek(pos);
+            setIndex(i);
+            return true;
+          } catch {
+            return tryLoad(i + 1);
+          }
+        }
+        try {
+          const stream = await resolveTrackStream(track, false, tierRef.current);
+          const full = { ...track, src: stream.url, streamUrl: stream.url, duration: stream.duration || track.duration };
+          if (cancelled) return true;
+          setQueue((prev) => prev.map((t) => (t.id === track.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+          backendRef.current = "engine";
+          await engine.play(full, false);
+          await new Promise((r) => setTimeout(r, 700));
+          if (cancelled) return true;
+          if (pos > 0) engine.seek(pos);
+          setIndex(i);
+          return true;
+        } catch {
+          return tryLoad(i + 1);
+        }
+      };
+      const ok = await tryLoad(idx);
+      if (cancelled) return;
+      if (!ok) {
+        setPlayback({ state: "error", message: "Couldn't reload this track — tap Retry", trackId: q[idx]?.id ?? null });
+      } else {
+        try { engine.pause(); } catch { /* ignore */ }
+        setPlayback({ state: "idle", message: null, trackId: q[idx]?.id ?? null });
       }
-    });
-    return () => { unsub(); };
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // keep the unified playback snapshot in sync with the audio engine
@@ -1563,10 +1700,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const playingNow = engine.getSnapshot().playing;
       if (playingNow) setListenedSeconds((s) => s + 5);
       try {
-        localStorage.setItem(
-          "chaosbit:session:v1",
-          JSON.stringify({ queue: stateRef.current.queue, index: stateRef.current.index, time: engine.getSnapshot().time })
-        );
+        persistSession();
       } catch {
         /* ignore */
       }

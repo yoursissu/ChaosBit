@@ -394,6 +394,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const backendRef = useRef<"engine" | "youtube">("engine");
   const suppressToastRef = useRef(false);
   const attemptRef = useRef(0);
+  const preResolveGenRef = useRef(0);
+  const preResolveTargetRef = useRef<string | null>(null);
   const mediaErrorRef = useRef<string | null>(null);
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
 
@@ -575,6 +577,64 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   /**
+   * Pre-resolve the immediate next track in the background so gapless playback
+   * starts instantly. Only one resolve at a time, only for the next track.
+   */
+  const preResolveNext = useCallback(() => {
+    if (!stateRef.current.settings.gapless) return;
+    if (tierRef.current === "saver") return;
+    const { queue: q, index: i, settings } = stateRef.current;
+    if (!q.length) return;
+    const repeat = settings.repeat;
+    if (repeat === "one") return;
+    const nxt = i + 1 < q.length ? q[i + 1] : repeat === "all" && q.length ? q[0] : null;
+    if (!nxt) return;
+    // Downloads / already-resolved tracks: just arm via the existing path.
+    if (stateRef.current.downloads[nxt.id] || nxt.streamUrl) {
+      armFrom(q, i, repeat);
+      return;
+    }
+    // Avoid duplicate in-flight resolves for the same target.
+    if (preResolveTargetRef.current === nxt.id) return;
+    preResolveTargetRef.current = nxt.id;
+    const gen = ++preResolveGenRef.current;
+    const targetId = nxt.id;
+    void resolveTrackStream(nxt, false, tierRef.current)
+      .then((stream) => {
+        if (gen !== preResolveGenRef.current) return;
+        // Stale-guard: ensure this track is still the immediate next track.
+        const { queue: q2, index: i2, settings: s2 } = stateRef.current;
+        const repeat2 = s2.repeat;
+        const stillNext =
+          i2 + 1 < q2.length ? q2[i2 + 1] : repeat2 === "all" && q2.length ? q2[0] : null;
+        if (!stillNext || stillNext.id !== targetId) return;
+        // Never arm the currently playing track.
+        if (stillNext.id === q2[i2]?.id) return;
+        const full = { ...nxt, src: stream.url, streamUrl: stream.url, duration: stream.duration || nxt.duration };
+        setQueue((qq) => qq.map((t) => (t.id === targetId ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+        if (stateRef.current.settings.gapless && tierRef.current !== "saver") {
+          const updated = stateRef.current.queue.find((t) => t.id === targetId) || full;
+          engine.armNext(withOffline(updated));
+        }
+      })
+      .catch(() => {
+        if (gen !== preResolveGenRef.current) return;
+        // Fail silently: log to playback diagnostic only.
+        try {
+          const diag = getLastResolveDiagnostic();
+          if (diag) {
+            // diagnostic already recorded by resolver; nothing more to do
+          }
+        } catch {
+          /* ignore */
+        }
+      })
+      .finally(() => {
+        if (preResolveTargetRef.current === targetId) preResolveTargetRef.current = null;
+      });
+  }, [armFrom, withOffline]);
+
+  /**
    * Play a track in full.
    *
    * Order: the downloaded copy if there is one, then a full-length audio
@@ -606,6 +666,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         backendRef.current = "engine";
         setPlayback({ state: "playing", message: null, trackId: track.id });
         void engine.play({ ...track, src: cached.url });
+        preResolveNext();
         return;
       }
 
@@ -620,6 +681,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               if (attemptRef.current !== myAttempt) return;
               setPlayback({ state: "playing", message: null, trackId: track.id });
               suppressToastRef.current = false;
+              preResolveNext();
               return;
             }
             throw new Error("The stream did not start");
@@ -644,6 +706,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (await confirmPlaying(15000)) {
             if (attemptRef.current !== myAttempt) return;
             setPlayback({ state: "playing", message: null, trackId: track.id });
+            preResolveNext();
             return;
           }
           throw new Error("The stream did not start");
@@ -687,6 +750,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 }
                 setPlayback({ state: "playing", message: null, trackId: track.id });
                 suppressToastRef.current = false;
+                preResolveNext();
                 return;
               }
             } catch {
@@ -714,7 +778,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         toast(message);
       }
     },
-    [toast]
+    [toast, preResolveNext]
   );
 
 
@@ -729,6 +793,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const startAt = useCallback(
     (q: Track[], i: number, label?: string) => {
+      preResolveGenRef.current++;
+      preResolveTargetRef.current = null;
       if (!q.length || i < 0 || i >= q.length) return;
       const working = [...q];
       working[i] = withOffline(q[i]);
@@ -737,22 +803,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (label !== undefined) setContextLabel(label);
       recordPlay(working[i]);
       void playResolved(working[i]);
-      const nextTrack = working[i + 1];
-      if (nextTrack && !nextTrack.streamUrl && !stateRef.current.downloads[nextTrack.id]) {
-        void resolveTrackStream(nextTrack, false, audioTier)
-          .then((stream) => {
-            const full = { ...nextTrack, src: stream.url, streamUrl: stream.url, duration: stream.duration || nextTrack.duration };
-            setQueue((q) => q.map((t) => (t.id === nextTrack.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
-          })
-          .catch(() => undefined);
-      }
+      preResolveNext();
       trackStartRef.current = Date.now();
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: working[i].title, artist: working[i].artist, album: working[i].album, duration: working[i].duration });
       armFrom(working, i, stateRef.current.settings.repeat);
       setMiniPlayerHidden(false);
     },
-    [armFrom, recordPlay, withOffline]
+    [armFrom, recordPlay, withOffline, preResolveNext]
   );
 
   const playTracks = useCallback(
@@ -766,22 +824,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setContextLabel(label);
       recordPlay(mapped[i]);
       void playResolved(mapped[i]);
-      const nextTrack = mapped[i + 1];
-      if (nextTrack && !nextTrack.streamUrl && !stateRef.current.downloads[nextTrack.id]) {
-        void resolveTrackStream(nextTrack, false, audioTier)
-          .then((stream) => {
-            const full = { ...nextTrack, src: stream.url, streamUrl: stream.url, duration: stream.duration || nextTrack.duration };
-            setQueue((q) => q.map((t) => (t.id === nextTrack.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
-          })
-          .catch(() => undefined);
-      }
+      preResolveNext();
       trackStartRef.current = Date.now();
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: mapped[i].title, artist: mapped[i].artist, album: mapped[i].album, duration: mapped[i].duration });
       armFrom(mapped, i, stateRef.current.settings.repeat);
       setMiniPlayerHidden(false);
     },
-    [armFrom, recordPlay, withOffline]
+    [armFrom, recordPlay, withOffline, preResolveNext]
   );
 
   const playTrackNow = useCallback(
@@ -1024,10 +1074,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (nextIndex >= 0 && nextIndex !== stateRef.current.index) setIndex(nextIndex);
         const after = copy[nextIndex + 1];
         if (after) engine.armNext(withOffline(after));
+        preResolveGenRef.current++;
+        preResolveTargetRef.current = null;
+        window.setTimeout(() => preResolveNext(), 0);
         return copy;
       });
     },
-    [withOffline]
+    [withOffline, preResolveNext]
   );
 
   const moveInQueue = useCallback((at: number, direction: -1 | 1) => {
@@ -1038,9 +1091,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       [copy[at], copy[to]] = [copy[to], copy[at]];
       if (stateRef.current.index === at) setIndex(to);
       else if (stateRef.current.index === to) setIndex(at);
+      preResolveGenRef.current++;
+      preResolveTargetRef.current = null;
+      window.setTimeout(() => preResolveNext(), 0);
       return copy;
     });
-  }, []);
+  }, [preResolveNext]);
 
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettings((s) => ({ ...s, ...patch }));
@@ -1423,6 +1479,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       remove?.();
     };
   }, [persistSession]);
+
+  // Re-trigger background pre-resolve when repeat/gapless changes while playing.
+  useEffect(() => {
+    if (engine.getSnapshot().playing) {
+      preResolveGenRef.current++;
+      preResolveTargetRef.current = null;
+      preResolveNext();
+    }
+  }, [settings.repeat, settings.gapless, preResolveNext]);
+
+  // Re-trigger when queue changes while playing (reorder etc.).
+  useEffect(() => {
+    if (engine.getSnapshot().playing) preResolveNext();
+  }, [queue, preResolveNext]);
 
   // Native background playback service: keep the process alive, audio focus.
   useEffect(() => {

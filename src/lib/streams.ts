@@ -1,4 +1,4 @@
-import type { Track } from "../types";
+import type { Track, Quality } from "../types";
 
 const REQUEST_TIMEOUT_MS = 15000;
 const STREAM_TTL_MS = 20 * 60 * 1000;
@@ -612,7 +612,7 @@ function pipedAudioScore(stream: PipedAudioStream): number {
   return score;
 }
 
-async function streamFromPiped(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic): Promise<TrackStream> {
+async function streamFromPiped(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic, quality?: Quality): Promise<TrackStream> {
   const started = Date.now();
   try {
     const { status, data } = await fetchJson(`${instance}/streams/${videoId}`);
@@ -651,7 +651,11 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
 
     const supported = audioOnly.filter((s) => supportsMime(s.mimeType ?? ""));
     const pool = supported.length ? supported : audioOnly;
-    pool.sort((a, b) => pipedAudioScore(b) - pipedAudioScore(a));
+    pool.sort((a, b) => {
+      const scoreDiff = pipedAudioScore(b) - pipedAudioScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
+      return quality === "saver" ? (a.bitrate ?? 0) - (b.bitrate ?? 0) : (b.bitrate ?? 0) - (a.bitrate ?? 0);
+    });
     const best = pool[0];
     const stream: TrackStream = {
       url: best.url as string,
@@ -696,7 +700,7 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
   }
 }
 
-async function streamFromInvidious(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic): Promise<TrackStream> {
+async function streamFromInvidious(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic, quality?: Quality): Promise<TrackStream> {
   const started = Date.now();
   try {
     const { status, data } = await fetchJson(`${instance}/api/v1/videos/${videoId}`);
@@ -751,7 +755,10 @@ async function streamFromInvidious(instance: string, videoId: string, track: Tra
       if (itagB === 251) scoreB += 1_000_000;
       if (typeA.includes("opus")) scoreA += 500_000;
       if (typeB.includes("opus")) scoreB += 500_000;
-      return scoreB - scoreA;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      const bitA = Number(a?.bitrate ?? 0);
+      const bitB = Number(b?.bitrate ?? 0);
+      return quality === "saver" ? bitA - bitB : bitB - bitA;
     });
 
     const best = sorted[0];
@@ -823,7 +830,7 @@ async function validateStreamUrl(url: string, _mimeType: string | undefined, _di
 
 // ---------- resolve ----------
 
-export async function resolveTrackStream(track: Track, force = false): Promise<TrackStream> {
+export async function resolveTrackStream(track: Track, force = false, quality?: Quality): Promise<TrackStream> {
   bumpRotation();
   const startedAt = Date.now();
   const diag: ResolveDiagnostic = {
@@ -930,7 +937,7 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
         continue;
       }
       try {
-        const candidate = await streamFromPiped(instance, videoId, track, diag);
+        const candidate = await streamFromPiped(instance, videoId, track, diag, quality);
         stream = candidate;
         allBlocked = false;
         allUnreachable = false;
@@ -959,7 +966,7 @@ export async function resolveTrackStream(track: Track, force = false): Promise<T
           continue;
         }
         try {
-          const candidate = await streamFromInvidious(instance, videoId, track, diag);
+          const candidate = await streamFromInvidious(instance, videoId, track, diag, quality);
           stream = candidate;
           allBlocked = false;
           allUnreachable = false;

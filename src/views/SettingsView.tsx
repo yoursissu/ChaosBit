@@ -847,6 +847,19 @@ export function SettingsView() {
               return d ? JSON.stringify(d, null, 2) : "";
             })()}
           </pre>
+          <button
+            className="pill-btn"
+            onClick={() => {
+              const d = getLastResolveDiagnostic();
+              if (!d) { toast("No diagnostic to copy"); return; }
+              void navigator.clipboard?.writeText(JSON.stringify(d, null, 2)).then(
+                () => toast("Diagnostics copied"),
+                () => toast("Could not copy")
+              );
+            }}
+          >
+            <Copy size={14} /> Copy diagnostics
+          </button>
         </div>
       </section>
 

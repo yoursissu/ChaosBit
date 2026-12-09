@@ -445,6 +445,7 @@ class AudioEngine {
     }
     this.current = track;
     this.silenceSince = null;
+    this.applyVolume();
     if (autoplay) {
       try {
         await slot.el.play();
@@ -484,6 +485,28 @@ class AudioEngine {
     }
     this.startClock();
     this.emit(true);
+  }
+
+  fadeOut(ms = 3000) {
+    if (this.directMode && this.directEl) {
+      const el = this.directEl;
+      const start = el.volume;
+      const steps = 20;
+      let i = 0;
+      const id = window.setInterval(() => {
+        i += 1;
+        try { el.volume = Math.max(0, start * (1 - i / steps)); } catch { /* ignore */ }
+        if (i >= steps) window.clearInterval(id);
+      }, ms / steps);
+      return;
+    }
+    if (this.ctx && this.master) {
+      const ctx = this.ctx;
+      const t = ctx.currentTime;
+      this.master.gain.cancelScheduledValues(t);
+      this.master.gain.setValueAtTime(this.master.gain.value, t);
+      this.master.gain.linearRampToValueAtTime(0.0001, t + ms / 1000);
+    }
   }
 
   playCurrent() {

@@ -176,6 +176,21 @@ function readPersisted(): Persisted {
   }
 }
 
+
+interface SessionState { queue: Track[]; index: number; time: number; }
+
+function readSessionState(): SessionState | null {
+  try {
+    const raw = localStorage.getItem("chaosbit:session:v1");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SessionState>;
+    if (!Array.isArray(parsed.queue)) return null;
+    return { queue: parsed.queue as Track[], index: typeof parsed.index === "number" ? parsed.index : 0, time: typeof parsed.time === "number" ? parsed.time : 0 };
+  } catch {
+    return null;
+  }
+}
+
 const restored = readPersisted();
 
 export interface Toast {
@@ -322,8 +337,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(restored.settings);
   const [downloads, setDownloads] = useState<Record<string, DownloadEntry>>({});
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
-  const [queue, setQueue] = useState<Track[]>([]);
-  const [index, setIndex] = useState(0);
+  const restoredSession = readSessionState();
+  const [queue, setQueue] = useState<Track[]>(restoredSession?.queue ?? []);
+  const [index, setIndex] = useState(restoredSession?.index ?? 0);
   const [contextLabel, setContextLabel] = useState("");
   const [navStack, setNavStack] = useState<ViewState[]>([{ type: "home" }]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -352,6 +368,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const attemptRef = useRef(0);
   const mediaErrorRef = useRef<string | null>(null);
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
+  const resumePositionRef = useRef<number>(restoredSession?.time ?? 0);
+  const sleepFadedRef = useRef(false);
 
   const unshuffled = useRef<Track[] | null>(null);
   const sleepArmedIndex = useRef(-1);
@@ -553,7 +571,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         const tryPlayStream = async (isForce: boolean): Promise<void> => {
           setPlayback({ state: "loading", message: null, trackId: track.id });
-          const stream = await resolveTrackStream(track, isForce);
+          const stream = await resolveTrackStream(track, isForce, audioTier);
           const full: Track = {
             ...track,
             src: stream.url,
@@ -660,6 +678,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (label !== undefined) setContextLabel(label);
       recordPlay(working[i]);
       void playResolved(working[i]);
+      const nextTrack = working[i + 1];
+      if (nextTrack && !nextTrack.streamUrl && !stateRef.current.downloads[nextTrack.id]) {
+        void resolveTrackStream(nextTrack, false, audioTier)
+          .then((stream) => {
+            const full = { ...nextTrack, src: stream.url, streamUrl: stream.url, duration: stream.duration || nextTrack.duration };
+            setQueue((q) => q.map((t) => (t.id === nextTrack.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+          })
+          .catch(() => undefined);
+      }
       trackStartRef.current = Date.now();
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: working[i].title, artist: working[i].artist, album: working[i].album, duration: working[i].duration });
@@ -680,6 +707,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setContextLabel(label);
       recordPlay(mapped[i]);
       void playResolved(mapped[i]);
+      const nextTrack = mapped[i + 1];
+      if (nextTrack && !nextTrack.streamUrl && !stateRef.current.downloads[nextTrack.id]) {
+        void resolveTrackStream(nextTrack, false, audioTier)
+          .then((stream) => {
+            const full = { ...nextTrack, src: stream.url, streamUrl: stream.url, duration: stream.duration || nextTrack.duration };
+            setQueue((q) => q.map((t) => (t.id === nextTrack.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+          })
+          .catch(() => undefined);
+      }
       trackStartRef.current = Date.now();
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: mapped[i].title, artist: mapped[i].artist, album: mapped[i].album, duration: mapped[i].duration });
@@ -1189,12 +1225,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [toast]);
 
   useEffect(() => {
-    if (!sleepEndsAt) return;
+    if (!sleepEndsAt) {
+      sleepFadedRef.current = false;
+      return;
+    }
+    sleepFadedRef.current = false;
     const id = window.setInterval(() => {
+      const remaining = sleepEndsAt - Date.now();
+      if (remaining <= 3000 && !sleepFadedRef.current) {
+        sleepFadedRef.current = true;
+        engine.fadeOut(3000);
+      }
       if (Date.now() >= sleepEndsAt) {
         engine.pause();
         setSleepEndsAt(null);
         toast("Sleep timer finished — playback paused");
+        sleepFadedRef.current = false;
       }
     }, 500);
     return () => window.clearInterval(id);
@@ -1316,6 +1362,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => engine.setSkipSilence(settings.skipSilence), [settings.skipSilence]);
   useEffect(() => engine.setEq(settings.eqGains, settings.eqEnabled), [settings.eqGains, settings.eqEnabled]);
 
+  // Resume the last session on launch.
+  useEffect(() => {
+    if (!queue.length) return;
+    const track = queue[index];
+    if (!track) return;
+    void playResolved(track);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Seek to the saved position once playback actually starts.
+  useEffect(() => {
+    const unsub = engine.subscribe(() => {
+      const snap = engine.getSnapshot();
+      if (snap.playing && resumePositionRef.current > 0) {
+        engine.seek(resumePositionRef.current);
+        resumePositionRef.current = 0;
+      }
+    });
+    return () => { unsub(); };
+  }, []);
+
   // keep the unified playback snapshot in sync with the audio engine
   useEffect(() => {
     const unsub = engine.subscribe(() => {
@@ -1340,6 +1407,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(() => {
       const playingNow = engine.getSnapshot().playing;
       if (playingNow) setListenedSeconds((s) => s + 5);
+      try {
+        localStorage.setItem(
+          "chaosbit:session:v1",
+          JSON.stringify({ queue: stateRef.current.queue, index: stateRef.current.index, time: engine.getSnapshot().time })
+        );
+      } catch {
+        /* ignore */
+      }
     }, 5000);
     return () => {
       unsub();

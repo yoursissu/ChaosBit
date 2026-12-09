@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { engine } from "../audio/engine";
+import { useApp } from "../state/store";
 
 interface Props {
   bars?: number;
@@ -10,22 +11,26 @@ interface Props {
 /** Real-time FFT visualizer driven by the audio engine's analyser node. */
 export function Visualizer({ bars = 64, className = "", mode = "bars" }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const { settings } = useApp();
+  const reduceMotion = !!settings.reduceMotion;
 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    let raf = 0;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const smoothed = new Float32Array(bars);
     const accent = () => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#8b5cf6";
     const accent2 = () => getComputedStyle(document.documentElement).getPropertyValue("--accent-2").trim() || "#22d3ee";
 
-    const render = () => {
-      raf = requestAnimationFrame(render);
+    const osReduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = reduceMotion || osReduced;
+
+    const draw = () => {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
+      if (w === 0 || h === 0) return;
       if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
         canvas.width = Math.floor(w * dpr);
         canvas.height = Math.floor(h * dpr);
@@ -65,9 +70,21 @@ export function Visualizer({ bars = 64, className = "", mode = "bars" }: Props) 
       }
       ctx.globalAlpha = 1;
     };
-    raf = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(raf);
-  }, [bars, mode]);
 
-  return <canvas ref={ref} className={`visualizer ${className}`} />;
+    if (reduced) {
+      // Draw one static frame and never animate.
+      draw();
+      return;
+    }
+
+    let raf = 0;
+    const loop = () => {
+      draw();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [bars, mode, reduceMotion]);
+
+  return <canvas ref={ref} className={`visualizer ${className}`} role="img" aria-label="Audio visualizer" />;
 }

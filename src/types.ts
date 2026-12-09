@@ -78,6 +78,8 @@ export interface Settings {
   storageLimitMB: number | null;
   /** Loudness normalization via a dynamics compressor. */
   normalize: boolean;
+  /** Force reduced motion (static visualizer, no marquee). */
+  reduceMotion: boolean;
 }
 
 export interface AlbumRef {

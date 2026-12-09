@@ -164,7 +164,7 @@ function TopBar() {
 }
 
 export default function App() {
-  const { view, toasts, importFiles } = useApp();
+  const { view, toasts, importFiles, currentTrack } = useApp();
 
   const renderView = () => {
     switch (view.type) {
@@ -239,12 +239,15 @@ export default function App() {
       <Equalizer />
       <UpdatePopup />
 
-      <div className="toasts">
+      <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div className="toast" key={t.id}>
             {t.message}
           </div>
         ))}
+      </div>
+      <div className="sr-only" aria-live="polite">
+        {currentTrack ? `Now playing: ${currentTrack.title} by ${currentTrack.artist}` : ""}
       </div>
     </div>
     </UpdateProvider>

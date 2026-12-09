@@ -956,6 +956,16 @@ export function SettingsView() {
         </div>
       </section>
 
+      <section className="settings-card">
+        <h2>Accessibility</h2>
+        <Toggle
+          label="Reduce motion"
+          hint="Forces a static visualizer and disables scrolling text. Matches the OS setting."
+          checked={settings.reduceMotion}
+          onChange={(v) => updateSettings({ reduceMotion: v })}
+        />
+      </section>
+
       {pipelineOpen && <AudioPipeline onClose={() => setPipelineOpen(false)} />}
     </div>
   );

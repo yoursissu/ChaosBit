@@ -91,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoCacheOnMobileData: false,
   storageLimitMB: 1024,
   normalize: false,
+  reduceMotion: false,
 };
 
 export interface PlayEvent {

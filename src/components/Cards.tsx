@@ -28,7 +28,7 @@ export function Section({
   );
 }
 
-export function Shelf({ children }: { children: ReactNode }) {
+export function Shelf({ children, className = "" }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const scroll = (dir: number) => {
     ref.current?.scrollBy({ left: dir * Math.max(320, (ref.current?.clientWidth ?? 0) * 0.8), behavior: "smooth" });
@@ -38,7 +38,7 @@ export function Shelf({ children }: { children: ReactNode }) {
       <button className="shelf-nav left" onClick={() => scroll(-1)} aria-label="Scroll left">
         <ChevronLeft size={18} />
       </button>
-      <div className="shelf" ref={ref}>
+      <div className={`shelf ${className}`} ref={ref}>
         {children}
       </div>
       <button className="shelf-nav right" onClick={() => scroll(1)} aria-label="Scroll right">

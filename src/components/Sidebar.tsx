@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   Home,
   Search,
@@ -7,6 +7,7 @@ import {
   Heart,
   Music2,
   Play,
+  Pause,
   Repeat,
   Repeat1,
   CloudDownload,
@@ -219,51 +220,6 @@ export function MobileNav() {
   } = useApp();
   const snap = usePlayback();
   const { t } = useI18n();
-  const [docked, setDocked] = useState(false);
-
-  useEffect(() => {
-    let lastTop: number | null = null;
-    let run = 0;
-    let hideTimer = 0;
-
-    const scrollTopOf = (target: EventTarget | null): number => {
-      if (target === document || target === window) return window.scrollY;
-      if (target instanceof Element) return target.scrollTop;
-      return 0;
-    };
-
-    const onScroll = (event: Event) => {
-      const top = scrollTopOf(event.target);
-      if (lastTop === null) {
-        lastTop = top;
-        return;
-      }
-      const delta = top - lastTop;
-      lastTop = top;
-      if (delta === 0) return;
-
-      if ((run > 0 && delta < 0) || (run < 0 && delta > 0)) run = 0;
-      run += delta;
-      if (Math.abs(run) < 10) return;
-
-      const up = run < 0;
-      run = 0;
-      if (up) {
-        setDocked(true);
-        window.clearTimeout(hideTimer);
-        hideTimer = window.setTimeout(() => setDocked(false), 1500);
-      } else {
-        setDocked(false);
-        window.clearTimeout(hideTimer);
-      }
-    };
-
-    document.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("scroll", onScroll, true);
-      window.clearTimeout(hideTimer);
-    };
-  }, []);
 
   const liked = currentTrack ? isLiked(currentTrack) : false;
   const repeat = settings.repeat;
@@ -271,69 +227,78 @@ export function MobileNav() {
     updateSettings({ repeat: repeat === "off" ? "all" : repeat === "all" ? "one" : "off" });
   };
 
-  return (
-    <nav className={`mobile-nav ${docked ? "is-docked" : ""}`} aria-label="Navigation">
-      {NAV.map((item) => (
-        <button
-          key={item.type}
-          className={view.type === item.type ? "active" : ""}
-          onClick={() => navigate({ type: item.type })}
-        >
-          <item.icon size={20} />
-          <span>{t(item.key)}</span>
-        </button>
-      ))}
+  const mini = (
+    <div className="scroll-mini">
+      <button
+        className="sm-track"
+        onClick={() => setNowPlayingOpen(true)}
+        aria-label={currentTrack ? `Open now playing: ${currentTrack.title}` : "Open now playing"}
+      >
+        <span className="sm-art">
+          {currentTrack?.artwork ? <img src={currentTrack.artwork} alt="" /> : <Music2 size={16} />}
+        </span>
+        <span className="sm-text">
+          <span className="sm-title">{currentTrack?.title ?? "Nothing playing"}</span>
+          <span className="sm-artist">{currentTrack?.artist ?? "Pick a track to start"}</span>
+        </span>
+      </button>
 
-      <div className="mobile-nav-docked" aria-hidden={!docked}>
-        <button className="sm-home" onClick={() => navigate({ type: "home" })} aria-label="Home">
-          <Home size={18} />
-        </button>
+      <button
+        className="sm-icon sm-play"
+        onClick={toggle}
+        aria-label={snap.playing ? "Pause" : "Play"}
+      >
+        {snap.playing ? (
+          <Pause size={18} fill="currentColor" />
+        ) : (
+          <Play size={18} fill="currentColor" />
+        )}
+      </button>
 
-        <div className="scroll-mini">
+      {currentTrack && (
+        <>
           <button
-            className="sm-track"
-            onClick={() => setNowPlayingOpen(true)}
-            aria-label={currentTrack ? `Open now playing: ${currentTrack.title}` : "Open now playing"}
+            className={`sm-icon sm-like ${liked ? "liked" : ""}`}
+            onClick={() => toggleLike(currentTrack)}
+            aria-label={liked ? "Unlike track" : "Like track"}
+            aria-pressed={liked}
           >
-            <span className="sm-art">
-              {currentTrack?.artwork ? <img src={currentTrack.artwork} alt="" /> : <Music2 size={16} />}
-            </span>
-            <span className="sm-text">
-              <span className="sm-title">{currentTrack?.title ?? "Nothing playing"}</span>
-              <span className="sm-artist">{currentTrack?.artist ?? "Pick a track to start"}</span>
-            </span>
+            <Heart size={18} fill={liked ? "currentColor" : "none"} />
           </button>
+          <button
+            className={`sm-icon sm-repeat ${repeat !== "off" ? "on" : ""}`}
+            onClick={cycleRepeat}
+            aria-label={`Repeat: ${repeat}`}
+            title={`Repeat: ${repeat}`}
+          >
+            {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+          </button>
+        </>
+      )}
+    </div>
+  );
 
-          {currentTrack ? (
-            <>
-              <button
-                className={`sm-icon sm-like ${liked ? "liked" : ""}`}
-                onClick={() => toggleLike(currentTrack)}
-                aria-label={liked ? "Unlike track" : "Like track"}
-                aria-pressed={liked}
-              >
-                <Heart size={18} fill={liked ? "currentColor" : "none"} />
-              </button>
-              <button
-                className={`sm-icon sm-repeat ${repeat !== "off" ? "on" : ""}`}
-                onClick={cycleRepeat}
-                aria-label={`Repeat: ${repeat}`}
-                title={`Repeat: ${repeat}`}
-              >
-                {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
-              </button>
-            </>
-          ) : (
-            <button
-              className="sm-icon sm-play"
-              onClick={toggle}
-              aria-label={snap.playing ? "Pause" : "Play"}
-            >
-              <Play size={18} fill="currentColor" />
-            </button>
-          )}
+  return (
+    <>
+      <nav className="mobile-nav" aria-label="Navigation">
+        {NAV.map((item) => (
+          <button
+            key={item.type}
+            className={view.type === item.type ? "active" : ""}
+            onClick={() => navigate({ type: item.type })}
+          >
+            <item.icon size={20} />
+            <span>{t(item.key)}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* The glass mini player stays in its position above the nav bar. */}
+      {currentTrack && (
+        <div className="scroll-mini-wrap is-visible" role="region" aria-label="Mini player">
+          {mini}
         </div>
-      </div>
-    </nav>
+      )}
+    </>
   );
 }

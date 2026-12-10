@@ -83,7 +83,7 @@ function useRegionLanes() {
 
 function SkeletonShelf() {
   return (
-    <div className="shelf">
+    <div className="shelf shelf-rect">
       {Array.from({ length: 6 }).map((_, i) => (
         <div className="card skeleton-card" key={i}>
           <div className="skeleton skeleton-art" />
@@ -150,7 +150,7 @@ export function Home() {
 
       {history.length > 0 && (
         <Section title="Jump back in" subtitle="Recently played">
-          <Shelf>
+          <Shelf className="shelf-rect">
             {history.slice(0, 12).map((track, i) => (
               <TrackCard key={track.id} track={track} tracks={history} index={i} />
             ))}
@@ -178,7 +178,7 @@ export function Home() {
               </button>
             }
           >
-            <Shelf>
+            <Shelf className="shelf-rect">
               {lane.tracks.map((track, i) => (
                 <TrackCard key={`${lane.id}-${track.id}`} track={track} tracks={lane.tracks} index={i} />
               ))}

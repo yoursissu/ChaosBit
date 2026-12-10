@@ -27,6 +27,7 @@ import { SpotifyView } from "./views/SpotifyView";
 import { YouTubeView } from "./views/YouTubeView";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
+import { StreamHealthView } from "./views/StreamHealthView";
 import { RoomView } from "./views/RoomView";
 import { AboutView } from "./views/AboutView";
 import { NotificationsView } from "./views/NotificationsView";
@@ -46,6 +47,7 @@ const TITLES: Record<string, string> = {
   spotify: "Spotify",
   youtube: "YouTube Music",
   settings: "Settings",
+  "stream-health": "Stream Health",
   about: "About Us",
   notifications: "All Notifications",
 };
@@ -223,6 +225,8 @@ export default function App() {
         return <RoomView />;
       case "settings":
         return <SettingsView />;
+      case "stream-health":
+        return <StreamHealthView />;
       case "about":
         return <AboutView />;
       case "notifications":

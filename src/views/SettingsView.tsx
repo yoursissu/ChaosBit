@@ -22,6 +22,7 @@ import { useApp } from "../state/store";
 import { AudioPipeline, PipelineSummary } from "../components/AudioPipeline";
 import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
+import { isOwner } from "../lib/owner";
 import { pushSupported, pushPermission, pushOptIn, setPushOptIn, subscribePush, unsubscribePush, pushServerAvailable, mutedArtists, unmuteArtist } from "../lib/push";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
@@ -103,6 +104,7 @@ export function SettingsView() {
     account,
     signInWithGoogle,
     signOutAccount,
+    navigate,
   } = useApp();
   const [codeInput, setCodeInput] = useState("");
   const [pipelineOpen, setPipelineOpen] = useState(false);
@@ -946,6 +948,17 @@ export function SettingsView() {
             Reset server health
           </button>
         </div>
+        {isOwner(account) && (
+          <div className="setting-row" style={{ marginTop: 8 }}>
+            <span className="setting-text">
+              <strong>Stream Health</strong>
+              <em>Admin dashboard for stream hosts</em>
+            </span>
+            <button className="pill-btn accent" onClick={() => navigate({ type: "stream-health" })}>
+              Open
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="settings-card">

@@ -165,7 +165,8 @@ export interface ViewState {
     | "about"
     | "spotify"
     | "youtube"
-    | "room";
+    | "room"
+    | "stream-health";
   id?: string;
   query?: string;
   title?: string;

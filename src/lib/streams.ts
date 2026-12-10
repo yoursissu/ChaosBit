@@ -19,6 +19,7 @@ const PIPED_LIST_KEY = "chaosbit:piped:instances:v1";
 const INVIDIOUS_LIST_KEY = "chaosbit:invidious:instances:v1";
 const RESOLVE_DIAG_KEY = "chaosbit:playback:resolve-diag:v2";
 const RESOLVE_DIAG_HISTORY_KEY = "chaosbit:playback:resolve-diag-history:v1";
+const HEALTH_EVENTS_KEY = "chaosbit:stream-health:events:v1";
 const LAST_VIDEO_KEY = "chaosbit:piped:last-video";
 const ROTATION_KEY = "chaosbit:piped:rotation";
 
@@ -294,6 +295,14 @@ function setHealth(instance: string, stage: "search" | "streams", ok: boolean, d
   };
   if (stage === "search") current.search = stageHealth;
   else current.streams = stageHealth;
+  // Record a rolling health event.
+  try {
+    const events = readJson<{ host: string; time: number; ok: boolean; stage: string; error?: string }[]>(HEALTH_EVENTS_KEY, []);
+    events.unshift({ host: instance, time: now, ok, stage, error: detail.error });
+    writeJson(HEALTH_EVENTS_KEY, events.slice(0, 50));
+  } catch {
+    /* ignore */
+  }
   if (!ok) {
     current.cooldownUntil = now + HEALTH_COOLDOWN_MS;
   } else {
@@ -310,6 +319,29 @@ export function clearInstanceHealth(): void {
   } catch {
     /* ignore */
   }
+}
+
+export function getHealthEvents(): { host: string; time: number; ok: boolean; stage: string; error?: string }[] {
+  return readJson<{ host: string; time: number; ok: boolean; stage: string; error?: string }[]>(HEALTH_EVENTS_KEY, []);
+}
+
+export async function checkAllHosts(): Promise<void> {
+  const statuses = getInstanceHealth();
+  await Promise.all(
+    statuses.map(async ({ instance, source }) => {
+      const started = Date.now();
+      const url =
+        source === "piped"
+          ? `${instance}/search?q=test&filter=music_songs`
+          : `${instance}/api/v1/search?q=test&type=video`;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        setHealth(instance, "search", res.ok, { status: res.status, ms: Date.now() - started });
+      } catch (err) {
+        setHealth(instance, "search", false, { error: String(err), ms: Date.now() - started });
+      }
+    })
+  );
 }
 
 export function getInstanceHealth(): InstanceStatus[] {

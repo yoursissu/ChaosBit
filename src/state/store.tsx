@@ -32,6 +32,7 @@ import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
 import { bgStart, bgStop, bgUpdate, bgRequestNotificationsPermission, bgAddControlListener, bgAddFocusListener } from "../lib/backgroundAudio";
 import { supabase, genRoomCode, channelName } from "../lib/room";
+import { subscribePlaylist, broadcastPlaylist, isCollabConfigured } from "../lib/collab";
 import type { RoomMember, RoomPlayback } from "../lib/room";
 import {
   adoptSyncCode,
@@ -350,6 +351,11 @@ interface AppContextValue {
   addTrackToPlaylist: (playlistId: string, track: Track) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   freezePlaylist: (playlistId: string) => void;
+  makePlaylistCollaborative: (id: string) => void;
+  stopSharingPlaylist: (id: string) => void;
+  joinSharedPlaylist: (code: string) => Promise<boolean>;
+  addTrackToSharedPlaylist: (playlistId: string, track: Track) => void;
+  removeTrackFromSharedPlaylist: (playlistId: string, trackId: string) => void;
   downloadTrack: (track: Track) => Promise<void>;
   removeDownload: (trackId: string) => Promise<void>;
   importFiles: (files: FileList | File[]) => void;
@@ -493,6 +499,7 @@ export function usePlayback(): EngineSnapshot {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [liked, setLiked] = useState<Track[]>(restored.liked);
   const [storedPlaylists, setStoredPlaylists] = useState<Playlist[]>(restored.playlists);
+  const storedPlaylistsRef = useRef<Playlist[]>(restored.playlists);
   const [history, setHistory] = useState<Track[]>(restored.history);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(restored.playCounts);
   const [artistPlays, setArtistPlays] = useState<Record<string, number>>(restored.artistPlays);
@@ -501,6 +508,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [downloads, setDownloads] = useState<Record<string, DownloadEntry>>({});
   const [downloadQueue, setDownloadQueue] = useState<DownloadQueueItem[]>([]);
   const downloadManagerRef = useRef<DownloadManager | null>(null);
+  const sharedSubsRef = useRef<Map<string, () => void>>(new Map());
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const restoredSession = readSessionState();
   const [remoteSession, setRemoteSession] = useState<SessionState | null>(null);
@@ -1803,6 +1811,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (pl.id !== playlistId) return pl;
           if (pl.tracks.some((t) => t.id === track.id)) return pl;
           added = true;
+          if (pl.shared) {
+            const t2: Track = { ...track, addedBy: userId, addedByName: displayName || guestName };
+            const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+            if (online && pl.sharedCode) {
+              void broadcastPlaylist(pl.sharedCode, "add", { track: t2 });
+            }
+            return {
+              ...pl,
+              tracks: [...pl.tracks, t2],
+              cover: pl.cover ?? track.artwork,
+              pendingTracks: online ? pl.pendingTracks : [...(pl.pendingTracks || []), t2],
+            };
+          }
           return { ...pl, tracks: [...pl.tracks, track], cover: pl.cover ?? track.artwork };
         })
       );
@@ -1816,7 +1837,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [storedPlaylists, toast]
+    [storedPlaylists, toast, userId, displayName, guestName]
   );
 
   const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
@@ -1840,6 +1861,222 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
     );
   }, [liked, history, playLog, playCounts, playlistKnownTracks]);
+
+  const makePlaylistCollaborative = useCallback((id: string) => {
+    setStoredPlaylists((p) =>
+      p.map((pl) => {
+        if (pl.id !== id) return pl;
+        const code = genRoomCode();
+        const name = displayName || guestName || "You";
+        return {
+          ...pl,
+          shared: true,
+          sharedCode: code,
+          ownerId: userId,
+          ownerName: name,
+          collaborators: [{ userId, name }],
+          pendingTracks: [],
+        };
+      })
+    );
+    toast("Playlist is now collaborative — share the code");
+  }, [userId, displayName, guestName, toast]);
+
+  const stopSharingPlaylist = useCallback((id: string) => {
+    const pl = storedPlaylists.find((p) => p.id === id);
+    if (pl?.sharedCode) {
+      void broadcastPlaylist(pl.sharedCode, "stop", { code: pl.sharedCode });
+    }
+    setStoredPlaylists((p) =>
+      p.map((x) =>
+        x.id === id ? { ...x, shared: false, sharedCode: undefined, collaborators: undefined, pendingTracks: undefined } : x
+      )
+    );
+    toast("Sharing stopped — collaborators keep their copy");
+  }, [storedPlaylists, toast]);
+
+  const joinSharedPlaylist = useCallback(
+    async (code: string): Promise<boolean> => {
+      if (!isCollabConfigured()) {
+        toast("Collaboration is not configured");
+        return false;
+      }
+      const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (clean.length < 6) {
+        toast("That does not look like a share code");
+        return false;
+      }
+      return new Promise<boolean>((resolve) => {
+        let done = false;
+        const unsub = subscribePlaylist(clean, {
+          snapshot: (payload: any) => {
+            if (done) return;
+            done = true;
+            const pl: Playlist = {
+              id: uid(),
+              name: payload?.name || "Shared playlist",
+              description: "",
+              tracks: Array.isArray(payload?.tracks) ? payload.tracks : [],
+              createdAt: Date.now(),
+              shared: true,
+              sharedCode: clean,
+              ownerId: payload?.ownerId,
+              ownerName: payload?.ownerName,
+              collaborators: payload?.collaborators,
+              pendingTracks: [],
+            };
+            setStoredPlaylists((prev) => [...prev, pl]);
+            toast("Joined shared playlist");
+            unsub();
+            resolve(true);
+          },
+        });
+        void broadcastPlaylist(clean, "request-snapshot", { userId, name: displayName || guestName });
+        window.setTimeout(() => {
+          if (done) return;
+          done = true;
+          unsub();
+          toast("No shared playlist found for that code");
+          resolve(false);
+        }, 5000);
+      });
+    },
+    [userId, displayName, guestName, toast]
+  );
+
+  const addTrackToSharedPlaylist = useCallback(
+    (playlistId: string, track: Track) => {
+      setStoredPlaylists((p) =>
+        p.map((pl) => {
+          if (pl.id !== playlistId || !pl.shared) return pl;
+          if (pl.tracks.some((t) => t.id === track.id)) return pl;
+          const t2: Track = { ...track, addedBy: userId, addedByName: displayName || guestName };
+          const online = typeof navigator !== "undefined" ? navigator.onLine : true;
+          if (online && pl.sharedCode) {
+            void broadcastPlaylist(pl.sharedCode, "add", { track: t2 });
+            return { ...pl, tracks: [...pl.tracks, t2] };
+          }
+          return { ...pl, tracks: [...pl.tracks, t2], pendingTracks: [...(pl.pendingTracks || []), t2] };
+        })
+      );
+    },
+    [userId, displayName, guestName]
+  );
+
+  const removeTrackFromSharedPlaylist = useCallback(
+    (playlistId: string, trackId: string) => {
+      setStoredPlaylists((p) =>
+        p.map((pl) => {
+          if (pl.id !== playlistId || !pl.shared) return pl;
+          const track = pl.tracks.find((t) => t.id === trackId);
+          if (!track) return pl;
+          if (userId !== pl.ownerId && track.addedBy !== userId) {
+            toast("Only the owner or the adder can remove this track");
+            return pl;
+          }
+          if (pl.sharedCode && (typeof navigator === "undefined" || navigator.onLine)) {
+            void broadcastPlaylist(pl.sharedCode, "remove", { trackId });
+          }
+          return { ...pl, tracks: pl.tracks.filter((t) => t.id !== trackId) };
+        })
+      );
+    },
+    [userId, toast]
+  );
+
+  // Keep storedPlaylists ref in sync.
+  useEffect(() => {
+    storedPlaylistsRef.current = storedPlaylists;
+  }, [storedPlaylists]);
+
+  // Shared playlist realtime subscriptions.
+  const sharedCodesKey = storedPlaylists
+    .filter((p) => p.shared && p.sharedCode)
+    .map((p) => p.sharedCode)
+    .sort()
+    .join(",");
+  useEffect(() => {
+    const codes = new Set(
+      storedPlaylistsRef.current.filter((p) => p.shared && p.sharedCode).map((p) => p.sharedCode!)
+    );
+    // unsubscribe removed
+    for (const [code, unsub] of sharedSubsRef.current) {
+      if (!codes.has(code)) {
+        unsub();
+        sharedSubsRef.current.delete(code);
+      }
+    }
+    for (const code of codes) {
+      if (sharedSubsRef.current.has(code)) continue;
+      const unsub = subscribePlaylist(code, {
+        "request-snapshot": () => {
+          const pl = storedPlaylistsRef.current.find((p) => p.sharedCode === code);
+          if (pl && pl.ownerId === userId) {
+            void broadcastPlaylist(code, "snapshot", {
+              name: pl.name,
+              tracks: pl.tracks,
+              ownerId: pl.ownerId,
+              ownerName: pl.ownerName,
+              collaborators: pl.collaborators,
+            });
+          }
+        },
+        snapshot: (payload: any) => {
+          setStoredPlaylists((prev) =>
+            prev.map((pl) =>
+              pl.sharedCode === code
+                ? {
+                    ...pl,
+                    name: payload?.name || pl.name,
+                    tracks: Array.isArray(payload?.tracks) ? payload.tracks : pl.tracks,
+                    ownerId: payload?.ownerId ?? pl.ownerId,
+                    ownerName: payload?.ownerName ?? pl.ownerName,
+                    collaborators: payload?.collaborators ?? pl.collaborators,
+                  }
+                : pl
+            )
+          );
+        },
+        add: (payload: any) => {
+          setStoredPlaylists((prev) =>
+            prev.map((pl) => {
+              if (pl.sharedCode !== code) return pl;
+              if (pl.tracks.some((t) => t.id === payload?.track?.id)) return pl;
+              return { ...pl, tracks: [...pl.tracks, payload.track] };
+            })
+          );
+        },
+        remove: (payload: any) => {
+          setStoredPlaylists((prev) =>
+            prev.map((pl) =>
+              pl.sharedCode === code ? { ...pl, tracks: pl.tracks.filter((t) => t.id !== payload?.trackId) } : pl
+            )
+          );
+        },
+        stop: () => {
+          setStoredPlaylists((prev) =>
+            prev.map((pl) => (pl.sharedCode === code ? { ...pl, shared: false, sharedCode: undefined } : pl))
+          );
+          toast("Shared playlist stopped by owner");
+        },
+      });
+      sharedSubsRef.current.set(code, unsub);
+    }
+  }, [sharedCodesKey, userId, toast]);
+
+  // Flush pending tracks when back online.
+  useEffect(() => {
+    if (!network.online) return;
+    for (const pl of storedPlaylistsRef.current) {
+      if (!pl.shared || !pl.sharedCode || !pl.pendingTracks?.length) continue;
+      for (const t of pl.pendingTracks) {
+        void broadcastPlaylist(pl.sharedCode, "add", { track: t });
+      }
+      setStoredPlaylists((prev) =>
+        prev.map((x) => (x.id === pl.id ? { ...x, pendingTracks: [] } : x))
+      );
+    }
+  }, [network.online]);
 
   const enforceAutoCacheLimits = useCallback(() => {
     const limitMB = stateRef.current.settings.storageLimitMB;
@@ -3276,6 +3513,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addTrackToPlaylist,
       removeTrackFromPlaylist,
       freezePlaylist,
+      makePlaylistCollaborative,
+      stopSharingPlaylist,
+      joinSharedPlaylist,
+      addTrackToSharedPlaylist,
+      removeTrackFromSharedPlaylist,
       downloadTrack,
       removeDownload,
       importFiles,
@@ -3298,7 +3540,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       startRadio, stopRadio, radioSeed,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,
-      addTrackToPlaylist, removeTrackFromPlaylist, downloadTrack, removeDownload, importFiles,
+      addTrackToPlaylist, removeTrackFromPlaylist, freezePlaylist, makePlaylistCollaborative, stopSharingPlaylist, joinSharedPlaylist, addTrackToSharedPlaylist, removeTrackFromSharedPlaylist, downloadTrack, removeDownload, importFiles,
       setSleepTimer, clearHistory,
       roomMode, roomCode, roomHostName, roomHostUserId, roomMembers, roomHostPlayback, roomOutOfSync,
       createRoom, joinRoom, leaveRoom, resyncRoom, addToRoomQueue, voteRoomTrack,

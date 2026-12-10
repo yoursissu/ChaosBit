@@ -123,12 +123,13 @@ function MadeForYou() {
 
 export function LibraryView() {
   const { t } = useI18n();
-  const { view, playlists, liked, history, localTracks, playLog, playCounts, navigate, createPlaylist, importFiles, playTracks } = useApp();
+  const { view, playlists, liked, history, localTracks, playLog, playCounts, navigate, createPlaylist, importFiles, playTracks, joinSharedPlaylist } = useApp();
   const [tab, setTab] = useState<"playlists" | "liked" | "recent" | "local">(
     view.query === "local" ? "local" : "playlists"
   );
   const [name, setName] = useState("");
   const [smartOpen, setSmartOpen] = useState(false);
+  const [joinCode, setJoinCode] = useState("");
   const [selectedRule, setSelectedRule] = useState<PlaylistRule | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -212,6 +213,23 @@ export function LibraryView() {
             <button className="pill-btn" onClick={() => setSmartOpen((v) => !v)}>
               Smart playlist
             </button>
+            <input
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+              placeholder="Join shared playlist code"
+              style={{ maxWidth: 220 }}
+            />
+            <button
+              className="pill-btn"
+              disabled={joinCode.length < 6}
+              onClick={() => {
+                void joinSharedPlaylist(joinCode).then((ok) => {
+                  if (ok) setJoinCode("");
+                });
+              }}
+            >
+              Join
+            </button>
           </div>
 
           {smartOpen && (
@@ -279,7 +297,7 @@ export function LibraryView() {
                 <ArtworkCard
                   key={pl.id}
                   title={pl.name}
-                  subtitle={pl.rule ? `${pl.tracks.length} songs · Updates itself · ${smartPlaylistLabel(pl.rule)}` : `${pl.tracks.length} tracks`}
+                  subtitle={pl.shared ? `${pl.tracks.length} tracks · Shared${pl.ownerName ? ` · by ${pl.ownerName}` : ""}` : pl.rule ? `${pl.tracks.length} songs · Updates itself · ${smartPlaylistLabel(pl.rule)}` : `${pl.tracks.length} tracks`}
                   artwork={pl.cover ?? pl.tracks[0]?.artwork}
                   onOpen={() => navigate({ type: "playlist", id: pl.id, title: pl.name })}
                   onPlay={() => pl.tracks.length && playTracks(pl.tracks, 0, pl.name)}
@@ -398,7 +416,7 @@ export function LikedView() {
 }
 
 export function PlaylistView({ id }: { id: string }) {
-  const { playlists, playTracks, removeTrackFromPlaylist, renamePlaylist, deletePlaylist, freezePlaylist, navigate, toast } = useApp();
+  const { playlists, playTracks, removeTrackFromPlaylist, removeTrackFromSharedPlaylist, renamePlaylist, deletePlaylist, freezePlaylist, makePlaylistCollaborative, stopSharingPlaylist, userId, navigate, toast } = useApp();
   const pl = playlists.find((p) => p.id === id);
   const [editing, setEditing] = useState(false);
 
@@ -473,6 +491,37 @@ export function PlaylistView({ id }: { id: string }) {
                 Freeze as regular playlist
               </button>
             )}
+            {!pl.shared && !pl.rule && (
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  makePlaylistCollaborative(pl.id);
+                }}
+              >
+                Make collaborative
+              </button>
+            )}
+            {pl.shared && pl.ownerId === userId && (
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  if (confirm(`Stop sharing “${pl.name}”?`)) stopSharingPlaylist(pl.id);
+                }}
+              >
+                Stop sharing
+              </button>
+            )}
+            {pl.shared && pl.sharedCode && (
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  navigator.clipboard?.writeText(pl.sharedCode!);
+                  toast("Share code copied");
+                }}
+              >
+                Code: {pl.sharedCode}
+              </button>
+            )}
             <button
               className="pill-btn"
               onClick={() => {
@@ -490,7 +539,7 @@ export function PlaylistView({ id }: { id: string }) {
       <TrackList
         tracks={pl.tracks}
         label={pl.name}
-        onRemove={(t) => removeTrackFromPlaylist(pl.id, t.id)}
+        onRemove={(t) => (pl.shared ? removeTrackFromSharedPlaylist(pl.id, t.id) : removeTrackFromPlaylist(pl.id, t.id))}
         emptyMessage={pl.rule ? "No songs match this rule yet" : "Empty playlist — add tracks from the “More” menu anywhere."}
       />
     </div>

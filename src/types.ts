@@ -22,6 +22,10 @@ export interface Track {
   src: string;
   /** When this track was liked, in ms. Present only after liking. */
   likedAt?: number;
+  /** User id of who added this track to a shared playlist. */
+  addedBy?: string;
+  /** Display name of who added this track to a shared playlist. */
+  addedByName?: string;
   /** Full-length stream resolved through Piped; absent until the first play. */
   streamUrl?: string;
   youtubeId?: string;
@@ -57,6 +61,14 @@ export interface Playlist {
   cover?: string;
   /** When set, this playlist rebuilds itself from this rule. */
   rule?: PlaylistRule;
+  /** Collaborative playlist fields. */
+  shared?: boolean;
+  sharedCode?: string;
+  ownerId?: string;
+  ownerName?: string;
+  collaborators?: { userId: string; name: string }[];
+  /** Tracks added while offline, pending sync. */
+  pendingTracks?: Track[];
 }
 
 export interface Settings {

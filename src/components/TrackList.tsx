@@ -107,6 +107,7 @@ export function TrackList({
                   {offline && <CloudDownload size={12} className="offline-badge" />}
                 </span>
                 <button className="row-artist" onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist, id: track.artistId })}>{track.artist}</button>
+                {track.addedByName && <span className="row-addedby">Added by {track.addedByName}</span>}
               </span>
             </span>
             {showAlbum && <span className="col-album">{track.album}</span>}

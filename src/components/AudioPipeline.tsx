@@ -36,6 +36,14 @@ function sourceKind(src: string, local?: boolean): string {
   }
 }
 
+/** Container/codec name only; the stream itself is always AAC here. */
+const codecFor = (format: string): string => {
+  if (/mp3/i.test(format)) return "MP3";
+  if (/flac/i.test(format)) return "FLAC";
+  if (/wav/i.test(format)) return "WAV";
+  return "AAC";
+};
+
 const decoderFor = (format: string): string => {
   if (format.startsWith("AAC")) return "System AAC decoder";
   if (format === "MP3") return "System MP3 decoder";
@@ -131,9 +139,6 @@ export function AudioPipeline({ onClose }: { onClose: () => void }) {
       : null;
 
   const rate = diag.graphSampleRate;
-  const channels = diag.channels || (rate ? 2 : 0);
-  const pcmRate =
-    rate && channels ? `${Math.round((rate * 16 * channels) / 1000).toLocaleString("en-US")} kbps` : DASH;
   const volume = settings.muted ? 0 : settings.volume;
   const gainDb = settings.muted ? "Muted" : diag.mastered ? `${(20 * Math.log10(diag.mastered)).toFixed(1)} dB` : DASH;
   const eqState = settings.eqEnabled ? `${settings.eqPreset} · active` : `${settings.eqPreset} · bypassed`;
@@ -170,11 +175,11 @@ export function AudioPipeline({ onClose }: { onClose: () => void }) {
             title="Track info"
             rows={[
               { label: "Source", value: sourceKind(diag.source, currentTrack?.local) },
-              { label: "Format", value: diag.format },
+              { label: "Format", value: codecFor(diag.format) },
               { label: "Bit Depth", value: DASH },
               { label: "Sample Rate", value: khz(rate) },
               { label: "Bitrate", value: kbps(streamForTrack?.bitrate) },
-              { label: "PCM Data Rate", value: pcmRate },
+              { label: "PCM Data Rate", value: DASH },
               { label: "Channels", value: diag.channels === 1 ? "Mono" : "Stereo" },
             ]}
           />
@@ -208,8 +213,8 @@ export function AudioPipeline({ onClose }: { onClose: () => void }) {
               { label: "Gain", value: `${gainDb} · volume ${Math.round(volume * 100)}%` },
               { label: "Measured", value: `${dbfs(diag.rmsDb)} RMS · ${dbfs(diag.peakDb)} peak` },
               { label: "EQ Preset", value: eqState },
-              { label: "Stereo width", value: panText },
-              { label: "Buffers", value: `${diag.slots || 2} slots${diag.armed ? " · next armed" : ""}` },
+              { label: "Stereo Expand", value: panText },
+              { label: "Buffers", value: `${diag.slots || 2}x${diag.armed ? " · next armed" : ""}` },
               { label: "Output API", value: "Web Audio API" },
               {
                 label: "Bit-exact",

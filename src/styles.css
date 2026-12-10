@@ -9562,3 +9562,88 @@ body {
     height: 92dvh;
   }
 }
+
+/* ---------- docked nav + mini player: responsive fit ----------
+   `.mobile-nav button { flex: 1 1 0 }` used to win over `.sm-home`
+   and `.sm-icon`, so the home button grew and pushed the mini pill
+   off the right edge. These rules pin the button sizes and let only
+   the text column shrink. */
+@media (max-width: 900px) {
+  .mobile-nav-docked {
+    min-width: 0;
+    gap: 8px;
+    padding: 0 6px;
+  }
+  .mobile-nav-docked .sm-home {
+    flex: 0 0 60px;
+    width: 60px;
+    min-width: 60px;
+    max-width: 60px;
+    height: 60px;
+  }
+  .mobile-nav-docked .sm-icon,
+  .mobile-nav-docked .sm-icon.sm-play {
+    flex: 0 0 38px;
+    width: 38px;
+    min-width: 38px;
+    max-width: 38px;
+    height: 38px;
+  }
+  .mobile-nav-docked .scroll-mini {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mobile-nav-docked .sm-track {
+    flex: 1 1 0;
+    flex-direction: row;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mobile-nav-docked .sm-text {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mobile-nav-docked .sm-art {
+    flex: 0 0 40px;
+  }
+
+  /* Narrow phones: smaller home button and icons, same one-line row. */
+  @media (max-width: 359px) {
+    .mobile-nav-docked {
+      gap: 6px;
+      padding: 0 4px;
+    }
+    .mobile-nav-docked .sm-home {
+      flex: 0 0 48px;
+      width: 48px;
+      min-width: 48px;
+      max-width: 48px;
+      height: 48px;
+    }
+    .mobile-nav-docked .scroll-mini {
+      height: 54px;
+      padding: 0 6px;
+      gap: 4px;
+    }
+    .mobile-nav-docked .sm-icon,
+    .mobile-nav-docked .sm-icon.sm-play {
+      flex: 0 0 32px;
+      width: 32px;
+      min-width: 32px;
+      max-width: 32px;
+      height: 32px;
+    }
+    .mobile-nav-docked .sm-art {
+      display: none;
+    }
+    .mobile-nav-docked .sm-title {
+      font-size: 12.5px;
+    }
+    .mobile-nav-docked .sm-artist {
+      font-size: 11px;
+    }
+  }
+}

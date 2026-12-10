@@ -20,6 +20,8 @@ export interface Track {
   artwork: string;
   duration: number;
   src: string;
+  /** When this track was liked, in ms. Present only after liking. */
+  likedAt?: number;
   /** Full-length stream resolved through Piped; absent until the first play. */
   streamUrl?: string;
   youtubeId?: string;
@@ -38,6 +40,14 @@ export type ThemeMode = "dark" | "light" | "system";
 
 export type Quality = "high" | "balanced" | "saver";
 
+export type PlaylistRule =
+  | { type: "likedThisMonth" }
+  | { type: "mostPlayed"; period: "30d" | "all" }
+  | { type: "recentlyPlayed" }
+  | { type: "byArtist"; artist: string }
+  | { type: "byGenre"; genre: string }
+  | { type: "forgottenFavorites" };
+
 export interface Playlist {
   id: string;
   name: string;
@@ -45,6 +55,8 @@ export interface Playlist {
   tracks: Track[];
   createdAt: number;
   cover?: string;
+  /** When set, this playlist rebuilds itself from this rule. */
+  rule?: PlaylistRule;
 }
 
 export interface Settings {

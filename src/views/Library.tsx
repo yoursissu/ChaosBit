@@ -3,6 +3,8 @@ import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2, Sparkles, Shuf
 import { buildQueueShareText, shareText } from "../lib/queueShare";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
+import { buildSmartPlaylistTracks, smartPlaylistLabel } from "../lib/smartPlaylists";
+import type { PlaylistRule } from "../types";
 import { useI18n } from "../i18n";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
@@ -121,12 +123,22 @@ function MadeForYou() {
 
 export function LibraryView() {
   const { t } = useI18n();
-  const { view, playlists, liked, history, localTracks, navigate, createPlaylist, importFiles, playTracks } = useApp();
+  const { view, playlists, liked, history, localTracks, playLog, playCounts, navigate, createPlaylist, importFiles, playTracks } = useApp();
   const [tab, setTab] = useState<"playlists" | "liked" | "recent" | "local">(
     view.query === "local" ? "local" : "playlists"
   );
   const [name, setName] = useState("");
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [selectedRule, setSelectedRule] = useState<PlaylistRule | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const knownTracks = new Map<string, any>();
+  for (const t of [...liked, ...history, ...playlists.flatMap((p) => p.tracks), ...localTracks]) knownTracks.set(t.id, t);
+  const smartCtx = { liked, history, playLog, playCounts, knownTracks };
+  const smartPreviewCount = selectedRule ? buildSmartPlaylistTracks(selectedRule, smartCtx).length : 0;
+
+  const topArtists = [...new Set([...liked, ...history].map((t) => t.artist))].slice(0, 12);
+  const topGenres = [...new Set([...liked, ...history].map((t) => t.genre).filter(Boolean))].slice(0, 12) as string[];
 
   const emptyLibrary = !playlists.length && !liked.length && !history.length && !localTracks.length;
   if (emptyLibrary) {
@@ -197,7 +209,65 @@ export function LibraryView() {
             >
               <Plus size={15} /> Create
             </button>
+            <button className="pill-btn" onClick={() => setSmartOpen((v) => !v)}>
+              Smart playlist
+            </button>
           </div>
+
+          {smartOpen && (
+            <div className="create-playlist" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+              {!selectedRule ? (
+                <>
+                  <button className="pill-btn" onClick={() => setSelectedRule({ type: "likedThisMonth" })}>
+                    Liked this month
+                  </button>
+                  <button className="pill-btn" onClick={() => setSelectedRule({ type: "mostPlayed", period: "30d" })}>
+                    Most played · 30 days
+                  </button>
+                  <button className="pill-btn" onClick={() => setSelectedRule({ type: "mostPlayed", period: "all" })}>
+                    Most played · all time
+                  </button>
+                  <button className="pill-btn" onClick={() => setSelectedRule({ type: "recentlyPlayed" })}>
+                    Recently played
+                  </button>
+                  <button className="pill-btn" onClick={() => setSelectedRule({ type: "forgottenFavorites" })}>
+                    Forgotten favourites
+                  </button>
+                  {topArtists.map((artist) => (
+                    <button key={artist} className="pill-btn" onClick={() => setSelectedRule({ type: "byArtist", artist })}>
+                      By artist · {artist}
+                    </button>
+                  ))}
+                  {topGenres.map((genre) => (
+                    <button key={genre} className="pill-btn" onClick={() => setSelectedRule({ type: "byGenre", genre })}>
+                      By genre · {genre}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <p style={{ margin: 0 }}>
+                    {smartPlaylistLabel(selectedRule)} — {smartPreviewCount} songs
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      className="pill-btn accent"
+                      onClick={() => {
+                        createPlaylist(smartPlaylistLabel(selectedRule), [], selectedRule);
+                        setSelectedRule(null);
+                        setSmartOpen(false);
+                      }}
+                    >
+                      Create smart playlist
+                    </button>
+                    <button className="pill-btn" onClick={() => setSelectedRule(null)}>
+                      Back
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {playlists.length === 0 ? (
             <div className="empty-state">
@@ -209,7 +279,7 @@ export function LibraryView() {
                 <ArtworkCard
                   key={pl.id}
                   title={pl.name}
-                  subtitle={`${pl.tracks.length} tracks`}
+                  subtitle={pl.rule ? `${pl.tracks.length} songs · Updates itself · ${smartPlaylistLabel(pl.rule)}` : `${pl.tracks.length} tracks`}
                   artwork={pl.cover ?? pl.tracks[0]?.artwork}
                   onOpen={() => navigate({ type: "playlist", id: pl.id, title: pl.name })}
                   onPlay={() => pl.tracks.length && playTracks(pl.tracks, 0, pl.name)}
@@ -328,7 +398,7 @@ export function LikedView() {
 }
 
 export function PlaylistView({ id }: { id: string }) {
-  const { playlists, playTracks, removeTrackFromPlaylist, renamePlaylist, deletePlaylist, navigate, toast } = useApp();
+  const { playlists, playTracks, removeTrackFromPlaylist, renamePlaylist, deletePlaylist, freezePlaylist, navigate, toast } = useApp();
   const pl = playlists.find((p) => p.id === id);
   const [editing, setEditing] = useState(false);
 
@@ -371,6 +441,7 @@ export function PlaylistView({ id }: { id: string }) {
           )}
           <p className="page-sub">
             {pl.tracks.length} tracks · {formatLongTime(pl.tracks.reduce((s, t) => s + t.duration, 0))}
+            {pl.rule ? ` · Updates itself · ${smartPlaylistLabel(pl.rule)}` : ""}
           </p>
           <div className="page-actions">
             <button
@@ -391,6 +462,17 @@ export function PlaylistView({ id }: { id: string }) {
             >
               <Share2 size={14} /> Share
             </button>
+            {pl.rule && (
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  freezePlaylist(pl.id);
+                  toast(`Frozen “${pl.name}” as a regular playlist`);
+                }}
+              >
+                Freeze as regular playlist
+              </button>
+            )}
             <button
               className="pill-btn"
               onClick={() => {
@@ -409,7 +491,7 @@ export function PlaylistView({ id }: { id: string }) {
         tracks={pl.tracks}
         label={pl.name}
         onRemove={(t) => removeTrackFromPlaylist(pl.id, t.id)}
-        emptyMessage="Empty playlist — add tracks from the “More” menu anywhere."
+        emptyMessage={pl.rule ? "No songs match this rule yet" : "Empty playlist — add tracks from the “More” menu anywhere."}
       />
     </div>
   );

@@ -10,7 +10,8 @@ import {
   type ReactNode,
 } from "react";
 import { engine, type EngineSnapshot } from "../audio/engine";
-import type { Playlist, Quality, RepeatMode, Settings, Track, ViewState } from "../types";
+import type { Playlist, PlaylistRule, Quality, RepeatMode, Settings, Track, ViewState } from "../types";
+import { buildSmartPlaylistTracks } from "../lib/smartPlaylists";
 import { extractPalette, shuffleArray, uid } from "../lib/utils";
 import { getUserId, getGuestName, setGuestName } from "../lib/userId";
 import { logEvent } from "../lib/appLog";
@@ -330,11 +331,12 @@ interface AppContextValue {
   updateSettings: (patch: Partial<Settings>) => void;
   toggleLike: (track: Track) => void;
   isLiked: (track: Track) => boolean;
-  createPlaylist: (name: string, tracks?: Track[]) => Playlist;
+  createPlaylist: (name: string, tracks?: Track[], rule?: PlaylistRule) => Playlist;
   deletePlaylist: (id: string) => void;
   renamePlaylist: (id: string, name: string) => void;
   addTrackToPlaylist: (playlistId: string, track: Track) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  freezePlaylist: (playlistId: string) => void;
   downloadTrack: (track: Track) => Promise<void>;
   removeDownload: (trackId: string) => Promise<void>;
   importFiles: (files: FileList | File[]) => void;
@@ -394,7 +396,7 @@ export function usePlayback(): EngineSnapshot {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [liked, setLiked] = useState<Track[]>(restored.liked);
-  const [playlists, setPlaylists] = useState<Playlist[]>(restored.playlists);
+  const [storedPlaylists, setStoredPlaylists] = useState<Playlist[]>(restored.playlists);
   const [history, setHistory] = useState<Track[]>(restored.history);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(restored.playCounts);
   const [artistPlays, setArtistPlays] = useState<Record<string, number>>(restored.artistPlays);
@@ -427,6 +429,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [xp, setXp] = useState<number>(() => getXP());
   const [follows, setFollows] = useState<string[]>(restored.follows);
   const [playLog, setPlayLog] = useState<PlayEvent[]>(restored.playLog);
+
+  const playlistKnownTracks = useMemo(() => {
+    const m = new Map<string, Track>();
+    for (const t of [...liked, ...history, ...storedPlaylists.flatMap((p) => p.tracks)]) m.set(t.id, t);
+    return m;
+  }, [liked, history, storedPlaylists]);
+
+  const playlists = useMemo(
+    () =>
+      storedPlaylists.map((pl) => {
+        if (!pl.rule) return pl;
+        return {
+          ...pl,
+          tracks: buildSmartPlaylistTracks(pl.rule, {
+            liked,
+            history,
+            playLog,
+            playCounts,
+            knownTracks: playlistKnownTracks,
+          }),
+        };
+      }),
+    [storedPlaylists, liked, history, playLog, playCounts, playlistKnownTracks]
+  );
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
   const [roomMode, setRoomMode] = useState<"none" | "hosting" | "joined">("none");
   const roomVotesRef = useRef<Record<string, string[]>>({});
@@ -1542,7 +1568,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setXp(res.level.total);
           if (res.level.leveledUp) toast(`Level Up! You are now Level ${res.level.newLevel} — ${res.level.title}`);
         }
-        return [track, ...list];
+        return [{ ...track, likedAt: Date.now() }, ...list];
       });
     },
     [toast]
@@ -1551,16 +1577,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const isLiked = useCallback((track: Track) => likedIds.has(track.id), [likedIds]);
 
   const createPlaylist = useCallback(
-    (name: string, tracks: Track[] = []) => {
+    (name: string, tracks: Track[] = [], rule?: PlaylistRule) => {
       const pl: Playlist = {
         id: uid("pl"),
         name: name.trim() || "New Playlist",
         description: "",
-        tracks,
+        tracks: rule ? [] : tracks,
         createdAt: Date.now(),
         cover: tracks[0]?.artwork,
+        rule,
       };
-      setPlaylists((p) => [pl, ...p]);
+      setStoredPlaylists((p) => [pl, ...p]);
       toast(`Created playlist “${pl.name}”`);
       const res = awardPlaylistCreateXP();
       if (res.awarded > 0 && res.level) {
@@ -1573,17 +1600,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const deletePlaylist = useCallback((id: string) => {
-    setPlaylists((p) => p.filter((pl) => pl.id !== id));
+    setStoredPlaylists((p) => p.filter((pl) => pl.id !== id));
   }, []);
 
   const renamePlaylist = useCallback((id: string, name: string) => {
-    setPlaylists((p) => p.map((pl) => (pl.id === id ? { ...pl, name: name.trim() || pl.name } : pl)));
+    setStoredPlaylists((p) => p.map((pl) => (pl.id === id ? { ...pl, name: name.trim() || pl.name } : pl)));
   }, []);
 
   const addTrackToPlaylist = useCallback(
     (playlistId: string, track: Track) => {
       let added = false;
-      setPlaylists((p) =>
+      setStoredPlaylists((p) =>
         p.map((pl) => {
           if (pl.id !== playlistId) return pl;
           if (pl.tracks.some((t) => t.id === track.id)) return pl;
@@ -1591,7 +1618,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return { ...pl, tracks: [...pl.tracks, track], cover: pl.cover ?? track.artwork };
         })
       );
-      const name = playlists.find((p) => p.id === playlistId)?.name ?? "playlist";
+      const name = storedPlaylists.find((p) => p.id === playlistId)?.name ?? "playlist";
       toast(`Added to “${name}”`);
       if (added) {
         const res = awardPlaylistAddXP(playlistId, track.id);
@@ -1601,14 +1628,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [playlists, toast]
+    [storedPlaylists, toast]
   );
 
   const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
-    setPlaylists((p) =>
+    setStoredPlaylists((p) =>
       p.map((pl) => (pl.id === playlistId ? { ...pl, tracks: pl.tracks.filter((t) => t.id !== trackId) } : pl))
     );
   }, []);
+
+  const freezePlaylist = useCallback((playlistId: string) => {
+    setStoredPlaylists((p) =>
+      p.map((pl) => {
+        if (pl.id !== playlistId || !pl.rule) return pl;
+        const tracks = buildSmartPlaylistTracks(pl.rule, {
+          liked,
+          history,
+          playLog,
+          playCounts,
+          knownTracks: playlistKnownTracks,
+        });
+        return { ...pl, rule: undefined, tracks, cover: pl.cover ?? tracks[0]?.artwork };
+      })
+    );
+  }, [liked, history, playLog, playCounts, playlistKnownTracks]);
 
   const enforceAutoCacheLimits = useCallback(() => {
     const limitMB = stateRef.current.settings.storageLimitMB;
@@ -2129,7 +2172,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const payload: Persisted = {
       liked,
-      playlists,
+      playlists: storedPlaylists,
       history,
       playCounts,
       artistPlays,
@@ -2143,7 +2186,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch {
       /* storage full */
     }
-  }, [liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings, follows, playLog]);
+  }, [liked, storedPlaylists, history, playCounts, artistPlays, listenedSeconds, settings, follows, playLog]);
 
   // follows on this device, for the artist pages
   useEffect(() => {
@@ -2467,7 +2510,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const snapshot: LibrarySnapshot = {
         liked,
-        playlists,
+        playlists: storedPlaylists,
         history,
         playCounts,
         artistPlays,
@@ -2489,7 +2532,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       setCloudBusy(false);
     }
-  }, [artistPlays, cloudBusy, follows, history, liked, listenedSeconds, playCounts, playlists, settings, toast]);
+  }, [artistPlays, cloudBusy, follows, history, liked, listenedSeconds, playCounts, storedPlaylists, settings, toast]);
 
   const restoreFromCloud = useCallback(async () => {
     if (!cloudConfigured || cloudBusy) return;
@@ -2503,7 +2546,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       setLiked(data.liked);
-      setPlaylists(data.playlists);
+      setStoredPlaylists(data.playlists);
       setHistory(data.history);
       setPlayCounts(data.playCounts);
       setArtistPlays(data.artistPlays);
@@ -2539,7 +2582,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const serializeLibrary = useCallback(() => {
     return JSON.stringify({
       liked,
-      playlists,
+      playlists: storedPlaylists,
       history,
       playCounts,
       artistPlays,
@@ -2547,11 +2590,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings,
       follows,
     });
-  }, [artistPlays, follows, history, liked, listenedSeconds, playCounts, playlists, settings]);
+  }, [artistPlays, follows, history, liked, listenedSeconds, playCounts, storedPlaylists, settings]);
 
   const applySnapshot = useCallback((data: LibrarySnapshot) => {
     setLiked(data.liked ?? []);
-    setPlaylists(data.playlists ?? []);
+    setStoredPlaylists(data.playlists ?? []);
     setHistory(data.history ?? []);
     setPlayCounts(data.playCounts ?? {});
     setArtistPlays(data.artistPlays ?? {});
@@ -2577,7 +2620,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const snapshot: LibrarySnapshot = {
         liked,
-        playlists,
+        playlists: storedPlaylists,
         history,
         playCounts,
         artistPlays,
@@ -2599,7 +2642,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       setCloudBusy(false);
     }
-  }, [artistPlays, canPushOnNetwork, follows, history, liked, listenedSeconds, playCounts, playlists, settings]);
+  }, [artistPlays, canPushOnNetwork, follows, history, liked, listenedSeconds, playCounts, storedPlaylists, settings]);
 
   const pullLibraryNow = useCallback(async () => {
     if (!cloudConfigured) return;
@@ -2747,7 +2790,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     prevSnapshotRef.current = snap;
     dirtyRef.current = true;
     scheduleAutoPush();
-  }, [liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings, follows, serializeLibrary, scheduleAutoPush]);
+  }, [liked, storedPlaylists, history, playCounts, artistPlays, listenedSeconds, settings, follows, serializeLibrary, scheduleAutoPush]);
 
   // Auto cloud sync: pull on launch + foreground return.
   useEffect(() => {
@@ -2917,6 +2960,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renamePlaylist,
       addTrackToPlaylist,
       removeTrackFromPlaylist,
+      freezePlaylist,
       downloadTrack,
       removeDownload,
       importFiles,

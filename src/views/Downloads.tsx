@@ -14,7 +14,7 @@ function formatBytes(b: number): string {
 
 export function DownloadsView() {
   const { t } = useI18n();
-  const { downloads, playTracks, removeDownload, toast, settings } = useApp();
+  const { downloads, downloadQueue, playTracks, removeDownload, pauseDownload, resumeDownload, cancelDownload, retryDownload, toast, settings } = useApp();
   const [showHelp, setShowHelp] = useState(false);
   const entries = Object.values(downloads).sort((a, b) => b.savedAt - a.savedAt);
   const tracks = entries.map((e) => ({ ...e.track, artwork: e.artworkUrl ?? e.track.artwork }));
@@ -73,6 +73,45 @@ export function DownloadsView() {
           {settings.storageLimitMB == null ? "Unlimited" : `${settings.storageLimitMB} MB`}
         </span>
       </div>
+
+      {downloadQueue.length > 0 && (
+        <div className="storage-details">
+          <h3>Download queue</h3>
+          <ul className="storage-list">
+            {downloadQueue.map((q) => {
+              const pct = q.total ? Math.round((q.progress / q.total) * 100) : (q.status === "downloading" ? 0 : 0);
+              return (
+                <li key={q.id} className="storage-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <span className="storage-name">{q.track.title}</span>
+                    <span className="storage-source">{q.source === "auto" ? "Auto" : "Manual"}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                    {q.track.artist} · {q.status === "queued" ? "Waiting…" : q.status === "downloading" ? `${pct}%` : q.status === "paused" ? `Paused · ${pct}%` : q.status === "waiting" ? `Waiting for network · ${pct}%` : q.status === "failed" ? (q.error || "Failed") : q.status}
+                  </div>
+                  {q.total > 0 && (
+                    <div style={{ height: 6, background: "var(--track)", borderRadius: 3, overflow: "hidden", marginTop: 4 }}>
+                      <div style={{ width: `${pct}%`, height: "100%", background: "var(--accent)" }} />
+                    </div>
+                  )}
+                  <div className="row-actions" style={{ marginTop: 6 }}>
+                    {q.status === "downloading" && (
+                      <button className="pill-btn" onClick={() => pauseDownload(q.id)}>Pause</button>
+                    )}
+                    {(q.status === "paused" || q.status === "waiting") && (
+                      <button className="pill-btn" onClick={() => resumeDownload(q.id)}>Resume</button>
+                    )}
+                    {q.status === "failed" && (
+                      <button className="pill-btn accent" onClick={() => retryDownload(q.id)}>Retry</button>
+                    )}
+                    <button className="pill-btn danger" onClick={() => cancelDownload(q.id)}>Cancel</button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {entries.length === 0 && (
         <div className="empty-state">

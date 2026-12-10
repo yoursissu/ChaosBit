@@ -23,7 +23,8 @@ import {
   awardPlaylistAddXP,
   awardSignInXP,
 } from "../lib/levels";
-import { deleteDownload, listDownloads, saveDownload } from "../lib/db";
+import { deleteDownload, listDownloads } from "../lib/db";
+import { DownloadManager, type DownloadQueueItem } from "../lib/downloadManager";
 import { useNetwork, type NetworkState } from "../lib/network";
 import { lookupTrack, lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
@@ -275,6 +276,11 @@ interface AppContextValue {
   artistPlays: Record<string, number>;
   listenedSeconds: number;
   downloads: Record<string, DownloadEntry>;
+  downloadQueue: DownloadQueueItem[];
+  pauseDownload: (id: string) => void;
+  resumeDownload: (id: string) => void;
+  cancelDownload: (id: string) => void;
+  retryDownload: (id: string) => void;
   localTracks: Track[];
   settings: Settings;
   palette: { accent: string; secondary: string };
@@ -493,6 +499,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [listenedSeconds, setListenedSeconds] = useState(restored.listenedSeconds);
   const [settings, setSettings] = useState<Settings>(restored.settings);
   const [downloads, setDownloads] = useState<Record<string, DownloadEntry>>({});
+  const [downloadQueue, setDownloadQueue] = useState<DownloadQueueItem[]>([]);
+  const downloadManagerRef = useRef<DownloadManager | null>(null);
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const restoredSession = readSessionState();
   const [remoteSession, setRemoteSession] = useState<SessionState | null>(null);
@@ -568,7 +576,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const attemptRef = useRef(0);
   const preResolveGenRef = useRef(0);
   const preResolveTargetRef = useRef<string | null>(null);
-  const autoCacheInFlightRef = useRef<Set<string>>(new Set());
   const syncTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef<boolean>(false);
   const applyingRemoteRef = useRef<boolean>(false);
@@ -1863,7 +1870,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const downloadTrack = useCallback(
     async (track: Track, silent = false, source: "manual" | "auto" = "manual") => {
       if (stateRef.current.downloads[track.id]) return;
-      if (autoCacheInFlightRef.current.has(track.id)) return;
       // Auto-cache gates.
       if (source === "auto") {
         if (!stateRef.current.settings.autoCache) return;
@@ -1871,46 +1877,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const net = stateRef.current.network;
         if (net.kind === "cellular" && !stateRef.current.settings.autoCacheOnMobileData) return;
       }
-      autoCacheInFlightRef.current.add(track.id);
-      // Resolve a fresh stream if the track has none.
-      let srcTrack = track;
-      if (!track.src && !track.streamUrl) {
-        try {
-          const stream = await resolveTrackStream(track, false, tierRef.current);
-          srcTrack = { ...track, src: stream.url, streamUrl: stream.url, duration: stream.duration || track.duration };
-        } catch {
-          autoCacheInFlightRef.current.delete(track.id);
-          if (!silent) toast("Download failed — the source blocked the request");
-          return;
+      // Manual on mobile data: ask once.
+      if (source === "manual") {
+        const net = stateRef.current.network;
+        if (net.kind === "cellular" && !stateRef.current.settings.autoCacheOnMobileData) {
+          if (!window.confirm("Download on mobile data?")) return;
         }
-      } else if (track.streamUrl && !track.src) {
-        srcTrack = { ...track, src: track.streamUrl };
       }
-      if (!silent) toast(`Saving “${track.title}” offline…`);
-      try {
-        const record = await saveDownload(srcTrack, source);
-        const url = URL.createObjectURL(record.blob);
-        const artworkUrl = record.artworkBlob ? URL.createObjectURL(record.artworkBlob) : undefined;
-        setDownloads((d) => ({
-          ...d,
-          [srcTrack.id]: {
-            url,
-            track: srcTrack,
-            source,
-            savedAt: record.savedAt,
-            size: record.blob.size + (record.artworkBlob?.size || 0),
-            artworkUrl,
-          },
-        }));
-        if (source === "auto") void enforceAutoCacheLimits();
-        if (!silent) toast(`Saved offline — ${(record.blob.size / 1048576).toFixed(1)} MB`);
-      } catch {
-        if (!silent) toast("Download failed — the source blocked the request");
-      } finally {
-        autoCacheInFlightRef.current.delete(track.id);
-      }
+      if (!silent && source === "manual") toast(`Saving “${track.title}” offline…`);
+      downloadManagerRef.current?.enqueue(track, source, silent);
     },
-    [toast, enforceAutoCacheLimits]
+    [toast]
   );
 
   const removeDownload = useCallback(
@@ -1925,11 +1902,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         delete copy[trackId];
         return copy;
       });
+      downloadManagerRef.current?.cancel(trackId);
       await deleteDownload(trackId);
       toast("Removed offline copy");
     },
     [toast]
   );
+
+  const pauseDownload = useCallback((id: string) => downloadManagerRef.current?.pause(id), []);
+  const resumeDownload = useCallback((id: string) => downloadManagerRef.current?.resume(id), []);
+  const cancelDownload = useCallback((id: string) => downloadManagerRef.current?.cancel(id), []);
+  const retryDownload = useCallback((id: string) => downloadManagerRef.current?.retry(id), []);
 
   const importFiles = useCallback(
     (files: FileList | File[]) => {
@@ -2078,6 +2061,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, []);
+
+  // Download manager
+  useEffect(() => {
+    const manager = new DownloadManager({
+      getSettings: () => stateRef.current.settings,
+      getUsedBytes: () => Object.values(stateRef.current.downloads).reduce((s, d) => s + d.size, 0),
+      getTier: () => tierRef.current,
+      onComplete: (track, blob, artworkBlob, source) => {
+        const url = URL.createObjectURL(blob);
+        const artworkUrl = artworkBlob ? URL.createObjectURL(artworkBlob) : undefined;
+        setDownloads((d) => ({
+          ...d,
+          [track.id]: {
+            url,
+            track,
+            source,
+            savedAt: Date.now(),
+            size: blob.size + (artworkBlob?.size || 0),
+            artworkUrl,
+          },
+        }));
+        if (source === "manual") toast(`Saved offline — ${(blob.size / 1048576).toFixed(1)} MB`);
+        if (source === "auto") void enforceAutoCacheLimits();
+      },
+      toast,
+    });
+    downloadManagerRef.current = manager;
+    const unsub = manager.subscribe(setDownloadQueue);
+    return () => {
+      unsub();
+      downloadManagerRef.current = null;
+    };
+  }, [toast, enforceAutoCacheLimits]);
 
   // Keep the screen awake and the AudioContext alive while playing.
   useEffect(() => {
@@ -3158,6 +3174,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       artistPlays,
       listenedSeconds,
       downloads,
+      downloadQueue,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      retryDownload,
       localTracks,
       settings,
       palette,
@@ -3269,7 +3290,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       voteRoomTrack,
     }),
     [
-      liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
+      liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds,       downloads, downloadQueue, pauseDownload, resumeDownload, cancelDownload, retryDownload, localTracks,
+
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
       nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode,       backupToCloud, restoreFromCloud, exportLibraryFile, replaceLibrary, mergeLibrary, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,

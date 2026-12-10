@@ -100,6 +100,9 @@ export function SettingsView() {
     restoreFromCloud,
     linkSyncCode,
     syncNow,
+    remoteSession,
+    resumeRemoteSession,
+    dismissRemoteSession,
     authConfigured,
     account,
     signInWithGoogle,
@@ -674,6 +677,24 @@ export function SettingsView() {
                 )}
               </div>
             </div>
+            {remoteSession && (
+              <div className="setting-row">
+                <span className="setting-text">
+                  <strong>
+                    Continue “{remoteSession.queue[remoteSession.index]?.title ?? "this song"}” at {Math.floor(remoteSession.positionSeconds / 60)}:{String(Math.floor(remoteSession.positionSeconds % 60)).padStart(2, "0")} from your other phone?
+                  </strong>
+                  <em>Restoring stays paused until you press play.</em>
+                </span>
+                <div className="row-actions">
+                  <button className="pill-btn accent" disabled={cloud.busy} onClick={() => void resumeRemoteSession()}>
+                    Resume
+                  </button>
+                  <button className="pill-btn" onClick={dismissRemoteSession}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="setting-row">
               <span className="setting-text">
                 <strong>Sync code</strong>

@@ -9,6 +9,13 @@ import type { Playlist, Settings, Track } from "../types";
  * 32-character code that belongs to it.
  */
 
+export interface CloudSession {
+  queue: Track[];
+  index: number;
+  positionSeconds: number;
+  savedAt: number;
+}
+
 export interface LibrarySnapshot {
   liked: Track[];
   playlists: Playlist[];
@@ -19,6 +26,41 @@ export interface LibrarySnapshot {
   settings: Settings;
   /** Artist keys the listener follows. */
   follows?: string[];
+  /** Optional cross-device playback session. */
+  session?: CloudSession | null;
+}
+
+function stableTrack(t: any): Track | null {
+  if (!t || typeof t.id !== "string" || !t.id) return null;
+  return {
+    id: String(t.id),
+    title: String(t.title ?? ""),
+    artist: String(t.artist ?? ""),
+    album: String(t.album ?? ""),
+    artwork: String(t.artwork ?? ""),
+    duration: Number.isFinite(t.duration) ? Number(t.duration) : 0,
+    src: "",
+    youtubeId: typeof t.youtubeId === "string" ? t.youtubeId : undefined,
+    genre: typeof t.genre === "string" ? t.genre : undefined,
+  };
+}
+
+function sanitizeSession(raw: any): CloudSession | null {
+  if (!raw || !Array.isArray(raw.queue)) return null;
+  const queue = raw.queue
+    .slice(0, 200)
+    .map(stableTrack)
+    .filter((t: Track | null): t is Track => t !== null);
+  if (!queue.length) return null;
+  const index = Math.min(Math.max(0, Number(raw.index) || 0), queue.length - 1);
+  const positionSeconds = Number.isFinite(raw.positionSeconds)
+    ? Number(raw.positionSeconds)
+    : Number.isFinite(raw.time)
+      ? Number(raw.time)
+      : 0;
+  const savedAt = Number.isFinite(raw.savedAt) ? Number(raw.savedAt) : 0;
+  if (!savedAt) return null;
+  return { queue, index, positionSeconds, savedAt };
 }
 
 interface CloudPayload extends LibrarySnapshot {
@@ -123,6 +165,7 @@ async function rpc<T>(fn: SyncRpc, body: Record<string, unknown>, token?: string
 export async function putLibrary(snapshot: LibrarySnapshot, token?: string): Promise<string> {
   const payload: CloudPayload = {
     ...snapshot,
+    session: sanitizeSession(snapshot.session),
     meta: { version: 1, device: deviceLabel(), savedAt: new Date().toISOString() },
   };
   const at = token
@@ -157,6 +200,7 @@ export async function getLibrary(token?: string): Promise<CloudLibraryResult> {
       listenedSeconds: data.listenedSeconds ?? 0,
       settings: data.settings,
       follows: Array.isArray(data.follows) ? data.follows : [],
+      session: sanitizeSession(data.session),
     },
     savedAt: Number.isFinite(savedAt as number) ? (savedAt as number) : null,
   };

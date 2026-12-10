@@ -224,6 +224,21 @@ function readSessionState(): SessionState | null {
   }
 }
 
+const DISMISSED_SESSION_KEY = "chaosbit:session:dismissed:v1";
+
+function readDismissedSession(): number {
+  try {
+    const raw = Number(localStorage.getItem(DISMISSED_SESSION_KEY));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeDismissedSession(at: number): void {
+  try { localStorage.setItem(DISMISSED_SESSION_KEY, String(at)); } catch { /* ignore */ }
+}
+
 const restored = readPersisted();
 
 export interface Toast {
@@ -330,6 +345,9 @@ interface AppContextValue {
   restoreFromCloud: () => Promise<void>;
   linkSyncCode: (code: string) => boolean;
   syncNow: () => Promise<void>;
+  remoteSession: SessionState | null;
+  resumeRemoteSession: () => Promise<void>;
+  dismissRemoteSession: () => void;
   authConfigured: boolean;
   account: AuthUser | null;
   userId: string;
@@ -385,6 +403,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [downloads, setDownloads] = useState<Record<string, DownloadEntry>>({});
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
   const restoredSession = readSessionState();
+  const [remoteSession, setRemoteSession] = useState<SessionState | null>(null);
   const [queue, setQueue] = useState<Track[]>(restoredSession?.queue ?? []);
   const [index, setIndex] = useState(restoredSession?.index ?? 0);
   const [contextLabel, setContextLabel] = useState("");
@@ -2455,6 +2474,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         listenedSeconds,
         settings,
         follows,
+        session: readSessionState(),
       };
       const token = await ensureAccessToken();
       const at = await putLibrary(snapshot, token ?? undefined);
@@ -2564,6 +2584,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         listenedSeconds,
         settings,
         follows,
+        session: readSessionState(),
       };
       const token = await ensureAccessToken();
       const at = await putLibrary(snapshot, token ?? undefined);
@@ -2589,6 +2610,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const token = await ensureAccessToken();
       const { snapshot, savedAt } = await getLibrary(token ?? undefined);
       const localLast = readLastSync();
+      const remoteSess = snapshot?.session ?? null;
+      const localSess = readSessionState();
+      if (remoteSess && remoteSess.savedAt > (localSess?.savedAt ?? 0) && remoteSess.savedAt > readDismissedSession()) {
+        setRemoteSession(remoteSess);
+      } else if (!remoteSess || remoteSess.savedAt <= (localSess?.savedAt ?? 0)) {
+        setRemoteSession(null);
+      }
       if (snapshot && savedAt && (!localLast || savedAt > localLast)) {
         const wasDirty = dirtyRef.current;
         applyingRemoteRef.current = true;
@@ -2616,6 +2644,89 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await pullLibraryNow();
     if (dirtyRef.current) await pushLibraryNow();
   }, [pullLibraryNow, pushLibraryNow]);
+
+  const dismissRemoteSession = useCallback(() => {
+    if (remoteSession) writeDismissedSession(remoteSession.savedAt);
+    setRemoteSession(null);
+  }, [remoteSession]);
+
+  const resumeRemoteSession = useCallback(async () => {
+    const session = remoteSession;
+    if (!session) return;
+    const age = Date.now() - session.savedAt;
+    if (age >= 7 * 24 * 60 * 60 * 1000) {
+      toast("That session is no longer available");
+      writeDismissedSession(session.savedAt);
+      setRemoteSession(null);
+      return;
+    }
+    const originalQueue = stateRef.current.queue;
+    const originalIndex = stateRef.current.index;
+    const q = session.queue;
+    const idx = Math.min(Math.max(0, session.index || 0), q.length - 1);
+    const basePos = session.positionSeconds || 0;
+    setQueue(q);
+    setIndex(idx);
+    let cancelled = false;
+    const tryLoad = async (i: number): Promise<boolean> => {
+      if (cancelled || i >= q.length) return false;
+      const track = q[i];
+      let pos = i === idx ? basePos : 0;
+      if (track.duration && pos > track.duration - 10) pos = 0;
+      if (pos < 0 || !Number.isFinite(pos)) pos = 0;
+      const cached = stateRef.current.downloads[track.id];
+      if (cached?.url) {
+        try {
+          backendRef.current = "engine";
+          await engine.play({ ...track, src: cached.url, artwork: cached.artworkUrl ?? track.artwork }, false);
+          await new Promise((r) => setTimeout(r, 700));
+          if (cancelled) return true;
+          if (pos > 0) engine.seek(pos);
+          setIndex(i);
+          return true;
+        } catch {
+          return tryLoad(i + 1);
+        }
+      }
+      try {
+        const stream = await resolveTrackStream(track, false, tierRef.current);
+        const full = { ...track, src: stream.url, streamUrl: stream.url, duration: stream.duration || track.duration };
+        if (cancelled) return true;
+        setQueue((prev) => prev.map((t) => (t.id === track.id ? { ...t, src: full.src, streamUrl: full.src, duration: full.duration } : t)));
+        backendRef.current = "engine";
+        await engine.play(full, false);
+        await new Promise((r) => setTimeout(r, 700));
+        if (cancelled) return true;
+        if (pos > 0) engine.seek(pos);
+        setIndex(i);
+        return true;
+      } catch {
+        return tryLoad(i + 1);
+      }
+    };
+    try {
+      const ok = await tryLoad(idx);
+      if (cancelled) return;
+      if (!ok) {
+        setQueue(originalQueue);
+        setIndex(originalIndex);
+        toast("That session is no longer available");
+        writeDismissedSession(session.savedAt);
+        setRemoteSession(null);
+        return;
+      }
+      try { engine.pause(); } catch { /* ignore */ }
+      setPlayback({ state: "idle", message: null, trackId: q[idx]?.id ?? null });
+      persistSession();
+      setRemoteSession(null);
+    } catch {
+      setQueue(originalQueue);
+      setIndex(originalIndex);
+      toast("That session is no longer available");
+      writeDismissedSession(session.savedAt);
+      setRemoteSession(null);
+    }
+  }, [remoteSession, toast, persistSession, tierRef]);
 
   const scheduleAutoPush = useCallback(() => {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
@@ -2739,6 +2850,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       restoreFromCloud,
       linkSyncCode,
       syncNow,
+      remoteSession,
+      resumeRemoteSession,
+      dismissRemoteSession,
       authConfigured,
       account,
       userId,

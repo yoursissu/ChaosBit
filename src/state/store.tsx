@@ -24,7 +24,7 @@ import {
 } from "../lib/levels";
 import { deleteDownload, listDownloads, saveDownload } from "../lib/db";
 import { useNetwork, type NetworkState } from "../lib/network";
-import { lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
+import { lookupTrack, lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
@@ -284,6 +284,7 @@ interface AppContextValue {
   setEqOpen: (open: boolean) => void;
   toast: (message: string) => void;
   playTracks: (tracks: Track[], startIndex?: number, label?: string) => void;
+  importSharedQueue: (ids: string[], mode: "replace" | "add") => Promise<{ imported: number; skipped: number }>;
   /** Resolving / playing / failed state for the current song. */
   playback: PlaybackStatus;
   /** Try the current song again after a failed stream resolve. */
@@ -1034,6 +1035,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMiniPlayerHidden(false);
     },
     [armFrom, recordPlay, withOffline, preResolveNext]
+  );
+
+  const importSharedQueue = useCallback(
+    async (ids: string[], mode: "replace" | "add") => {
+      const resolved: Track[] = [];
+      let skipped = 0;
+      for (const id of ids) {
+        const t = await lookupTrack(id);
+        if (t) resolved.push(t);
+        else skipped++;
+      }
+      const mapped = resolved.map(withOffline);
+      if (mode === "replace") {
+        setQueue(mapped);
+        setIndex(0);
+        setContextLabel("Shared queue");
+      } else {
+        setQueue((q) => [...q, ...mapped]);
+      }
+      return { imported: resolved.length, skipped };
+    },
+    [withOffline]
   );
 
   const playTrackNow = useCallback(
@@ -2573,9 +2596,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
        setMiniPlayerHidden,
        setEqOpen,
       toast,
-      playTracks,
-      playback,
-      retryPlayback,
+            playTracks,
+      importSharedQueue,
+      playback, retryPlayback,
       playTrackNow,
       toggle,
       next,
@@ -2622,7 +2645,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,

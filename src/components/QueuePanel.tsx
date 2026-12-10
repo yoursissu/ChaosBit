@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Heart, Play, Pause, SkipBack, SkipForward, Volume2, GripVertical, Infinity as InfinityIcon, X, Trash2 } from "lucide-react";
+import { Heart, Play, Pause, SkipBack, SkipForward, Volume2, GripVertical, Infinity as InfinityIcon, X, Trash2, Share2 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
 import { formatTime } from "../lib/utils";
+import { buildQueueShareText, parseQueueShareText, shareText } from "../lib/queueShare";
 
 export function QueuePanel() {
   const {
@@ -21,9 +22,14 @@ export function QueuePanel() {
     updateSettings,
     toggleLike,
     isLiked,
+    importSharedQueue,
+    toast,
   } = useApp();
   const snap = usePlayback();
   const [dragging, setDragging] = useState<number | null>(null);
+  const [importText, setImportText] = useState("");
+  const [parsedIds, setParsedIds] = useState<string[] | null>(null);
+  const [importing, setImporting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -94,11 +100,26 @@ export function QueuePanel() {
 
         <div className="queue-head">
           <h3>Queue</h3>
-          {upcoming.length > 0 && (
-            <button className="queue-clear" onClick={clearUpcoming}>
-              <Trash2 size={13} /> Clear
-            </button>
-          )}
+          <div className="row-actions" style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            {queue.length > 0 && (
+              <button
+                className="queue-clear"
+                onClick={async () => {
+                  const title = currentTrack?.title ? `${currentTrack.title} queue` : "Shared queue";
+                  const { text, capped } = buildQueueShareText(title, queue);
+                  await shareText(title, text);
+                  toast(capped ? "Only the first 100 tracks were shared" : "Queue ready to share");
+                }}
+              >
+                <Share2 size={13} /> Share
+              </button>
+            )}
+            {upcoming.length > 0 && (
+              <button className="queue-clear" onClick={clearUpcoming}>
+                <Trash2 size={13} /> Clear
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="queue-autoplay">
@@ -149,6 +170,61 @@ export function QueuePanel() {
               </button>
             </div>
           ))}
+        </div>
+
+        <div className="queue-import" style={{ padding: "8px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+          <input
+            className="sync-input"
+            value={importText}
+            onChange={(e) => {
+              setImportText(e.target.value);
+              setParsedIds(parseQueueShareText(e.target.value));
+            }}
+            placeholder="Paste a shared queue here"
+            aria-label="Import queue"
+            spellCheck={false}
+          />
+          {parsedIds && (
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <span style={{ fontSize: 12, opacity: 0.8 }}>{parsedIds.length} tracks found</span>
+              <button
+                className="pill-btn accent"
+                disabled={importing}
+                onClick={async () => {
+                  setImporting(true);
+                  const res = await importSharedQueue(parsedIds, "replace");
+                  setImporting(false);
+                  setImportText("");
+                  setParsedIds(null);
+                  toast(
+                    res.skipped > 0
+                      ? `${res.imported} imported, ${res.skipped} could not be found and were skipped`
+                      : `${res.imported} imported`
+                  );
+                }}
+              >
+                Replace queue
+              </button>
+              <button
+                className="pill-btn"
+                disabled={importing}
+                onClick={async () => {
+                  setImporting(true);
+                  const res = await importSharedQueue(parsedIds, "add");
+                  setImporting(false);
+                  setImportText("");
+                  setParsedIds(null);
+                  toast(
+                    res.skipped > 0
+                      ? `${res.imported} added, ${res.skipped} could not be found and were skipped`
+                      : `${res.imported} added`
+                  );
+                }}
+              >
+                Add to queue
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="queue-bottom">

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2, Sparkles, Shuffle, Wand2 } from "lucide-react";
+import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2, Sparkles, Shuffle, Wand2, Share2 } from "lucide-react";
+import { buildQueueShareText, shareText } from "../lib/queueShare";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
@@ -294,7 +295,7 @@ export function LikedView() {
 }
 
 export function PlaylistView({ id }: { id: string }) {
-  const { playlists, playTracks, removeTrackFromPlaylist, renamePlaylist, deletePlaylist, navigate } = useApp();
+  const { playlists, playTracks, removeTrackFromPlaylist, renamePlaylist, deletePlaylist, navigate, toast } = useApp();
   const pl = playlists.find((p) => p.id === id);
   const [editing, setEditing] = useState(false);
 
@@ -345,6 +346,17 @@ export function PlaylistView({ id }: { id: string }) {
               onClick={() => playTracks(pl.tracks, 0, pl.name)}
             >
               <Play size={15} fill="currentColor" /> Play
+            </button>
+            <button
+              className="pill-btn"
+              disabled={!pl.tracks.length}
+              onClick={async () => {
+                const { text, capped } = buildQueueShareText(pl.name, pl.tracks);
+                await shareText(pl.name, text);
+                toast(capped ? "Only the first 100 tracks were shared" : "Playlist ready to share");
+              }}
+            >
+              <Share2 size={14} /> Share
             </button>
             <button
               className="pill-btn"

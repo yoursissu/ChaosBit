@@ -162,6 +162,19 @@ export async function searchEverything(term: string, country?: string): Promise<
 }
 
 /** All playable tracks of an album / artist id. */
+export async function lookupTrack(id: string): Promise<Track | null> {
+  if (!id.startsWith("it_")) return null;
+  const numeric = id.slice(3);
+  try {
+    const data = await getJson(`${ITUNES}/lookup?id=${numeric}`);
+    const song = (data.results ?? []).find((r: any) => r.trackId || r.wrapperType === "track");
+    if (!song) return null;
+    return mapSong(song as ItunesSong);
+  } catch {
+    return null;
+  }
+}
+
 export async function lookupTracks(id: string, limit = 60): Promise<Track[]> {
   const key = `lookup:${id}:${limit}:${artworkSize}`;
   const cached = cacheGet<Track[]>(key);

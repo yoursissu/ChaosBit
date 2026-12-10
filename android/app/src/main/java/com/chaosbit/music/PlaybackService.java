@@ -277,7 +277,7 @@ public class PlaybackService extends android.app.Service {
         com.getcapacitor.JSObject obj = new com.getcapacitor.JSObject();
         obj.put("action", action);
         if (position != 0) obj.put("position", position);
-        inst.notifyListeners("control", obj);
+        inst.emitControl(obj);
     }
 
     private void notifyFocus(String type) {
@@ -285,7 +285,7 @@ public class PlaybackService extends android.app.Service {
         if (inst == null) return;
         com.getcapacitor.JSObject obj = new com.getcapacitor.JSObject();
         obj.put("type", type);
-        inst.notifyListeners("audioFocus", obj);
+        inst.emitAudioFocus(obj);
     }
 
     private void createChannel() {

@@ -16,11 +16,13 @@ import {
   KeyRound,
   LogIn,
   Share2,
+  Bell,
 } from "lucide-react";
 import { useApp } from "../state/store";
 import { AudioPipeline, PipelineSummary } from "../components/AudioPipeline";
 import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
+import { pushSupported, pushPermission, pushOptIn, setPushOptIn, subscribePush, unsubscribePush, pushServerAvailable, mutedArtists, unmuteArtist } from "../lib/push";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
 import { clearInstanceHealth, getInstanceHealth, getCustomPipedInstance, getLastResolveDiagnostic, getResolveDiagnosticHistory, setCustomPipedInstance } from "../lib/streams";
@@ -122,6 +124,12 @@ export function SettingsView() {
   const [srcForm, setSrcForm] = useState<Partial<Source> | null>(null);
   const [srcBusy, setSrcBusy] = useState<string | null>(null);
   const { canInstall, installed, promptInstall } = useInstallPrompt();
+  const [pushServer, setPushServer] = useState<boolean | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [muted, setMuted] = useState<string[]>(() => mutedArtists());
+  useEffect(() => {
+    void pushServerAvailable().then(setPushServer);
+  }, []);
   useEffect(() => {
     setServerStatus(getInstanceHealth());
   }, []);
@@ -492,6 +500,65 @@ export function SettingsView() {
           </span>
           <span className="badge ghost">service worker</span>
         </div>
+      </section>
+
+      <section className="settings-card">
+        <h2>
+          <Bell size={16} /> Notifications
+        </h2>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>New release alerts</strong>
+            <em>
+              {!pushSupported()
+                ? "Push is not supported in this browser. What's New stays the source of truth."
+                : pushPermission() === "denied"
+                  ? "Notifications are blocked. Re-enable them in your browser or system settings, then try again."
+                  : pushServer === false
+                    ? "Push needs the release-alerts function deployed. What's New still lists new releases."
+                    : pushOptIn()
+                      ? "You will be alerted when a followed artist releases new music."
+                      : "Get a push when a followed artist drops a song."}
+            </em>
+          </span>
+          <button
+            className={`switch ${pushOptIn() && pushPermission() === "granted" && pushServer !== false ? "on" : ""}`}
+            disabled={pushBusy || !pushSupported() || pushPermission() === "denied" || pushServer === false}
+            onClick={async () => {
+              setPushBusy(true);
+              try {
+                if (pushOptIn()) {
+                  await unsubscribePush();
+                  setPushOptIn(false);
+                } else {
+                  const sub = await subscribePush();
+                  if (sub) setPushOptIn(true);
+                }
+              } finally {
+                setPushBusy(false);
+              }
+            }}
+            aria-pressed={pushOptIn()}
+            aria-label="New release alerts"
+            type="button"
+          >
+            <span />
+          </button>
+        </div>
+        {muted.length > 0 && (
+          <div className="setting-row">
+            <span className="setting-text">
+              <strong>Muted artists</strong>
+              <em>{muted.join(", ")}</em>
+            </span>
+            <button className="pill-btn ghost" onClick={() => {
+              for (const a of muted) unmuteArtist(a);
+              setMuted([]);
+            }}>
+              Unmute all
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="settings-card">

@@ -4,6 +4,7 @@ import {
   Play,
   Shuffle,
   Star,
+  Bell,
   Plus,
   Share2,
   UserRound,
@@ -21,6 +22,7 @@ import {
 } from "../lib/api";
 import type { AlbumRef, ArtistRef, Track } from "../types";
 import { useApp } from "../state/store";
+import { isMuted, muteArtist, unmuteArtist } from "../lib/push";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
 
@@ -315,6 +317,28 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
           >
             <Star size={20} fill={followed ? "currentColor" : "none"} />
           </button>
+          {followed && (
+            <button
+              onClick={() => {
+                if (isMuted(name)) { unmuteArtist(name); toast(`Alerts on for ${name}`); }
+                else { muteArtist(name); toast(`Muted alerts for ${name}`); }
+              }}
+              aria-label={isMuted(name) ? "Unmute alerts" : "Mute alerts"}
+              title={isMuted(name) ? "Unmute alerts" : "Mute alerts"}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: "50%",
+                border: "2px solid rgba(255,255,255,0.4)",
+                background: "rgba(0,0,0,0.35)",
+                color: "#fff",
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <Bell size={18} />
+            </button>
+          )}
 
         </div>
       </div>

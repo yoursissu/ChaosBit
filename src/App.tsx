@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Search, UserRound } from "lucide-react";
 import { useApp } from "./state/store";
+import { muteArtist } from "./lib/push";
 import { NotificationsProvider } from "./state/notifications";
 import { UpdateProvider } from "./state/update";
 import { Starfield } from "./components/Starfield";
@@ -176,6 +177,16 @@ function TopBar() {
 
 export default function App() {
   const { view, toasts, importFiles, currentTrack } = useApp();
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const handler = (event: MessageEvent) => {
+      if (event.data?.type === "mute-artist" && event.data.artist) {
+        muteArtist(String(event.data.artist));
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", handler);
+    return () => navigator.serviceWorker.removeEventListener("message", handler);
+  }, []);
 
   const renderView = () => {
     switch (view.type) {

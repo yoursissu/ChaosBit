@@ -53,6 +53,54 @@ self.addEventListener("message", (event) => {
   if (event.data === "chaosbit:skip-waiting") self.skipWaiting();
 });
 
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { title: event.data ? event.data.text() : "New release" };
+  }
+  const artist = data.artist || "ChaosBit";
+  const title = data.title || "New release";
+  const body = `${artist} — ${title}`;
+  const icon = data.artwork || "/icons/icon-192.png";
+  event.waitUntil(
+    self.registration.showNotification(`${artist}`, {
+      body: title,
+      icon,
+      badge: "/icons/icon-96.png",
+      tag: `release:${artist}`,
+      renotify: false,
+      data: { url: "/", artist, title, artwork: data.artwork },
+      actions: [{ action: "mute", title: "Mute this artist" }],
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  if (event.action === "mute" && data.artist) {
+    // Tell any open client to mute this artist.
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        for (const client of clients) client.postMessage({ type: "mute-artist", artist: data.artist });
+        if (!clients.length) return;
+      })
+    );
+    return;
+  }
+  const target = data.url || "/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client) { client.focus(); return; }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+    })
+  );
+});
+
 /** Vite dev server URLs must never be served from cache. */
 function isDevRequest(url) {
   return (

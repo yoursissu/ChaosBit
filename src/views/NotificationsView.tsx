@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Bell, Search as SearchIcon, Clock } from "lucide-react";
+import { ArrowLeft, Bell, Search as SearchIcon, Clock, Play } from "lucide-react";
 import { useApp } from "../state/store";
 import { useNotifications } from "../state/notifications";
 import { useUpdate } from "../state/update";
@@ -17,13 +17,14 @@ interface Item {
   accent: "pink" | "violet";
   isNew: boolean;
   artworkUrl?: string;
+  track?: any;
   version?: string;
   changes?: string[];
   isLatest?: boolean;
 }
 
 export function NotificationsView() {
-  const { navigate, goBack, navDepth } = useApp();
+  const { navigate, goBack, navDepth, playTracks } = useApp();
   const { releases, versions, markReleaseSeen, markVersionSeen, markAllRead, unread } = useNotifications();
   const { check } = useUpdate();
   const [filter, setFilter] = useState<Filter>("all");
@@ -44,6 +45,7 @@ export function NotificationsView() {
         accent: "pink",
         isNew: r.isNew,
         artworkUrl: r.artworkUrl,
+        track: r.track,
       });
     });
     versions.forEach((v) => {
@@ -113,7 +115,7 @@ export function NotificationsView() {
         <div className="notif-page-header">
           <div>
             <h1>All Notifications</h1>
-            <p className="notif-page-sub">{unread} unread</p>
+            <p className="notif-page-sub">{unread > 0 ? `${unread} unread` : "All caught up"}</p>
           </div>
           <button className="notif-page-markall" onClick={markAllRead}>Mark all read</button>
         </div>
@@ -141,40 +143,69 @@ export function NotificationsView() {
         </div>
 
         <div className="notif-page-list">
-          {filter === "new" && <PinnedUpdateCard />}
-          {shown.length === 0 ? (
+          {shown.filter((i) => i.kind === "release").length > 0 && (
+            <div className="wn-grid">
+              {shown.filter((i) => i.kind === "release").map((item) => (
+                <div
+                  key={item.id}
+                  className={`wn-card ${item.isNew ? "is-new" : "is-read"}`}
+                  onClick={() => { handleClick(item); if (item.track) playTracks([item.track], 0, item.title); }}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <div className="wn-art">
+                    {(item.track?.artwork || item.artworkUrl) ? <img src={item.track?.artwork || item.artworkUrl} alt="" /> : <div className="art-fallback" />}
+                  </div>
+                  <div className="wn-body">
+                    <span className={`wn-tag ${item.isNew ? "new" : ""}`}>{item.isNew ? "New release" : "Release"}</span>
+                    <div className="wn-title">{item.title}</div>
+                    <div className="wn-artist">{item.preview}</div>
+                    <div className="wn-date">{item.time}</div>
+                  </div>
+                  <button
+                    className="wn-play"
+                    aria-label={`Play ${item.title}`}
+                    onClick={(e) => { e.stopPropagation(); handleClick(item); if (item.track) playTracks([item.track], 0, item.title); }}
+                  >
+                    <Play size={14} fill="currentColor" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {shown.filter((i) => i.kind === "version").map((item) => (
+            <div
+              key={item.id}
+              className={`notif-page-card ${item.isNew ? "unread" : "read"}`}
+              onClick={() => handleClick(item)}
+              role="button"
+              tabIndex={0}
+            >
+              <div className="notif-page-thumb">
+                <div className="icon-tile violet"><Clock size={18} /></div>
+              </div>
+              <div className="notif-page-card-body">
+                <div className="notif-page-card-title">{item.title}</div>
+                <div className="notif-page-card-preview">{item.preview}</div>
+                <div className="notif-page-card-meta">
+                  <Clock size={12} />
+                  <span>{item.time}</span>
+                  <span className={`notif-page-tag ${item.accent}`}>{item.category}</span>
+                </div>
+              </div>
+              {item.isNew && <span className="notif-page-dot" />}
+            </div>
+          ))}
+          {shown.length === 0 && (
             <div className="notif-page-empty">
               <Bell size={32} />
               <p>{filter === "unread" ? "No unread notifications — you're all caught up" : "No notifications yet"}</p>
             </div>
-          ) : (
-            shown.map((item) => (
-              <div
-                key={item.id}
-                className={`notif-page-card ${item.isNew ? "unread" : "read"}`}
-                onClick={() => handleClick(item)}
-                role="button"
-                tabIndex={0}
-              >
-                <div className="notif-page-thumb">
-                  {item.kind === "release" ? (
-                    <img src={item.artworkUrl} alt="" />
-                  ) : (
-                    <div className="icon-tile violet"><Clock size={18} /></div>
-                  )}
-                </div>
-                <div className="notif-page-card-body">
-                  <div className="notif-page-card-title">{item.title}</div>
-                  <div className="notif-page-card-preview">{item.preview}</div>
-                  <div className="notif-page-card-meta">
-                    <Clock size={12} />
-                    <span>{item.time}</span>
-                    <span className={`notif-page-tag ${item.accent}`}>{item.category}</span>
-                  </div>
-                </div>
-                {item.isNew && <span className="notif-page-dot" />}
-              </div>
-            ))
+          )}
+          {filter === "new" && (
+            <div className="notif-pinned" style={{ marginTop: 12 }}>
+              <PinnedUpdateCard />
+            </div>
           )}
           <div ref={sentinelRef} />
         </div>

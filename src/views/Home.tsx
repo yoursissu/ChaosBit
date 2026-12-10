@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Play, Sparkles, Compass } from "lucide-react";
 import { GENRE_ROWS, loadGenreRow, type GenreRow } from "../lib/api";
 import { useGeoCountry } from "../lib/geo";
 import { loadRegionFeed, profileFor, type RegionLane } from "../lib/regionCatalog";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
-import { Section, Shelf, TrackCard } from "../components/Cards";
+import { MiniTrackCard, Section, Shelf, TrackCard } from "../components/Cards";
 import { TopArtists } from "../components/TopArtists";
 
 interface LoadedRow {
@@ -96,9 +96,22 @@ function SkeletonShelf() {
 }
 
 export function Home() {
-  const { playTracks, navigate, history, toast } = useApp();
+  const { playTracks, navigate, history, liked, toast } = useApp();
   const { lanes, loading, country } = useRegionLanes();
   const featured = lanes[0];
+
+  /** Ten songs from what the user already plays and likes. */
+  const taste = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Track[] = [];
+    for (const track of [...liked, ...history]) {
+      if (!track || seen.has(track.id)) continue;
+      seen.add(track.id);
+      list.push(track);
+      if (list.length === 10) break;
+    }
+    return list;
+  }, [liked, history]);
 
   return (
     <div className="view">
@@ -148,11 +161,29 @@ export function Home() {
         </div>
       </section>
 
+      {taste.length >= 3 && (
+        <Section
+          title="Trending to your taste"
+          subtitle="Ten songs you already love"
+          action={
+            <button className="pill-btn ghost" onClick={() => playTracks(taste, 0, "Trending to your taste")}>
+              <Play size={13} fill="currentColor" /> Play all
+            </button>
+          }
+        >
+          <Shelf className="shelf-3d">
+            {taste.map((track, i) => (
+              <TrackCard key={track.id} track={track} tracks={taste} index={i} rank={i + 1} />
+            ))}
+          </Shelf>
+        </Section>
+      )}
+
       {history.length > 0 && (
-        <Section title="Jump back in" subtitle="Recently played">
-          <Shelf className="shelf-rect">
+        <Section title="Jump back in" subtitle="Slide to pick up where you left off">
+          <Shelf className="jb-shelf">
             {history.slice(0, 12).map((track, i) => (
-              <TrackCard key={track.id} track={track} tracks={history} index={i} />
+              <MiniTrackCard key={track.id} track={track} tracks={history} index={i} />
             ))}
           </Shelf>
         </Section>

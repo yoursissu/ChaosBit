@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from "react";
-import { Play, ChevronLeft, ChevronRight } from "lucide-react";
+import { Play, Pause, ChevronLeft, ChevronRight } from "lucide-react";
 import type { Track } from "../types";
-import { useApp } from "../state/store";
+import { useApp, usePlayback } from "../state/store";
 
 export function Section({
   title,
@@ -48,13 +48,18 @@ export function Shelf({ children, className = "" }: { children: ReactNode; class
   );
 }
 
-export function TrackCard({ track, tracks, index }: { track: Track; tracks: Track[]; index: number }) {
+export function TrackCard({ track, tracks, index, rank }: { track: Track; tracks: Track[]; index: number; rank?: number }) {
   const { playTracks, currentTrack, toggle, navigate } = useApp();
   const active = currentTrack?.id === track.id;
   return (
-    <div className={`card ${active ? "active" : ""}`}>
+    <div className={`card ${active ? "active" : ""} ${rank ? "ranked" : ""}`}>
       <button className="card-art" onClick={() => playTracks(tracks, index, `${track.artist} mix`)} aria-label={`Play ${track.title}`}>
         {track.artwork ? <img src={track.artwork} alt="" loading="lazy" /> : <div className="art-fallback" />}
+        {rank ? (
+          <span className="card-rank" aria-hidden="true">
+            {String(rank).padStart(2, "0")}
+          </span>
+        ) : null}
         {track.origin && (
           <span className="card-origin">
           </span>
@@ -71,6 +76,46 @@ export function TrackCard({ track, tracks, index }: { track: Track; tracks: Trac
           {track.artist}
         </button>
       </div>
+    </div>
+  );
+}
+
+export function MiniTrackCard({
+  track,
+  tracks,
+  index,
+}: {
+  track: Track;
+  tracks: Track[];
+  index: number;
+}) {
+  const { playTracks, currentTrack, toggle, navigate } = useApp();
+  const snap = usePlayback();
+  const active = currentTrack?.id === track.id;
+  const playing = active && snap.playing;
+  const play = () => (active ? toggle() : playTracks(tracks, index, `${track.artist} mix`));
+  return (
+    <div className={`jb-card ${active ? "active" : ""}`}>
+      {track.artwork && (
+        <span className="jb-glow" style={{ backgroundImage: `url("${track.artwork}")` }} aria-hidden="true" />
+      )}
+      <button className="jb-art" onClick={play} aria-label={`Play ${track.title}`}>
+        {track.artwork ? <img src={track.artwork} alt="" loading="lazy" /> : <span className="art-fallback" />}
+      </button>
+      <div className="jb-text">
+        <button className="jb-title" onClick={play} title={track.title}>
+          {track.title}
+        </button>
+        <button
+          className="jb-artist"
+          onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist })}
+        >
+          {track.artist}
+        </button>
+      </div>
+      <button className="jb-play" onClick={play} aria-label={playing ? `Pause ${track.title}` : `Resume ${track.title}`}>
+        {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+      </button>
     </div>
   );
 }

@@ -24,15 +24,57 @@ export interface StoredDownload {
   id: string;
   track: Track;
   blob: Blob;
+  /** Cached cover image, best-effort. Absent when fetch failed or invalid. */
+  artworkBlob?: Blob;
   savedAt: number;
   source?: "manual" | "auto";
+}
+
+async function fetchArtworkBlob(url: string, trackId: string): Promise<Blob | undefined> {
+  if (!url) return undefined;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      console.warn(`[chaosbit] artwork fetch failed for ${trackId}: HTTP ${res.status}`);
+      return undefined;
+    }
+    const blob = await res.blob();
+    if (!blob.type.startsWith("image/")) {
+      console.warn(`[chaosbit] artwork for ${trackId} is not an image (${blob.type})`);
+      return undefined;
+    }
+    // Validate the bytes actually decode as an image.
+    const ok = await new Promise<boolean>((resolve) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(true);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(false);
+      };
+      img.src = objectUrl;
+    });
+    if (!ok) {
+      console.warn(`[chaosbit] artwork for ${trackId} is corrupt or undecodable`);
+      return undefined;
+    }
+    return blob;
+  } catch (err) {
+    console.warn(`[chaosbit] artwork fetch failed for ${trackId}:`, err);
+    return undefined;
+  }
 }
 
 export async function saveDownload(track: Track, source: "manual" | "auto" = "manual"): Promise<StoredDownload> {
   const res = await fetch(track.src);
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const blob = await res.blob();
-  const record: StoredDownload = { id: track.id, track, blob, savedAt: Date.now(), source };
+  // Artwork is best-effort: never blocks or fails the audio download.
+  const artworkBlob = await fetchArtworkBlob(track.artwork, track.id);
+  const record: StoredDownload = { id: track.id, track, blob, artworkBlob, savedAt: Date.now(), source };
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");

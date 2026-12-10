@@ -202,15 +202,18 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
           return next;
         });
       }
-      if (firstLoad) {
-        // History the device has never seen must not inflate the badge.
-        setVersionsRead((prev) => {
-          const next = new Set(prev);
-          entries.forEach((entry) => next.add(entry.version));
-          saveVersionsRead(next);
-          return next;
-        });
-      }
+      // History the device has never seen must not inflate the badge.
+      // This also migrates older installs whose stored read-set used a different
+      // version scheme (so every catalogue entry looked unread).
+      setVersionsRead((prev) => {
+        const catalogueVersions = entries.map((e) => e.version);
+        const hasOverlap = catalogueVersions.some((v) => prev.has(v));
+        if (!firstLoad && hasOverlap) return prev;
+        const next = new Set(prev);
+        catalogueVersions.forEach((v) => next.add(v));
+        saveVersionsRead(next);
+        return next;
+      });
     } catch {
       setCatalogueStatus("error");
     } finally {
@@ -294,6 +297,8 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
     });
     setVersionsRead(() => {
       const next = new Set(VERSION_DATA.map((v) => v.version));
+      const cached = readCatalogueCache();
+      if (cached?.entries) cached.entries.forEach((e: any) => next.add(e.version));
       saveVersionsRead(next);
       return next;
     });

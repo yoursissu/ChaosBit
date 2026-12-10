@@ -237,6 +237,8 @@ export interface DownloadEntry {
   source: "manual" | "auto";
   savedAt: number;
   size: number;
+  /** Cached cover object URL, if artwork was cached. */
+  artworkUrl?: string;
 }
 
 export interface CloudState {
@@ -712,7 +714,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const withOffline = useCallback((track: Track): Track => {
     const dl = stateRef.current.downloads[track.id];
-    return dl ? { ...track, src: dl.url } : track;
+    if (!dl) return track;
+    return { ...track, src: dl.url, artwork: dl.artworkUrl ?? track.artwork };
   }, []);
 
   const persistSession = useCallback(() => {
@@ -857,7 +860,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cached?.url) {
         backendRef.current = "engine";
         setPlayback({ state: "playing", message: null, trackId: track.id });
-        void engine.play({ ...track, src: cached.url });
+        void engine.play({ ...track, src: cached.url, artwork: cached.artworkUrl ?? track.artwork });
+        setQueue((q) => q.map((t) => (t.id === track.id ? { ...t, artwork: cached.artworkUrl ?? t.artwork } : t)));
         preResolveNext();
         return;
       }
@@ -1502,6 +1506,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const record = await saveDownload(srcTrack, source);
         const url = URL.createObjectURL(record.blob);
+        const artworkUrl = record.artworkBlob ? URL.createObjectURL(record.artworkBlob) : undefined;
         setDownloads((d) => ({
           ...d,
           [srcTrack.id]: {
@@ -1509,7 +1514,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             track: srcTrack,
             source,
             savedAt: record.savedAt,
-            size: record.blob.size,
+            size: record.blob.size + (record.artworkBlob?.size || 0),
+            artworkUrl,
           },
         }));
         if (source === "auto") void enforceAutoCacheLimits();
@@ -1526,7 +1532,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const removeDownload = useCallback(
     async (trackId: string) => {
       const entry = stateRef.current.downloads[trackId];
-      if (entry) URL.revokeObjectURL(entry.url);
+      if (entry) {
+        URL.revokeObjectURL(entry.url);
+        if (entry.artworkUrl) URL.revokeObjectURL(entry.artworkUrl);
+      }
       setDownloads((d) => {
         const copy = { ...d };
         delete copy[trackId];
@@ -1668,12 +1677,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const map: Record<string, DownloadEntry> = {};
         for (const r of records) {
           const source = (r.source as "manual" | "auto") || "manual";
+          const artworkUrl = r.artworkBlob ? URL.createObjectURL(r.artworkBlob) : undefined;
           map[r.id] = {
             url: URL.createObjectURL(r.blob),
             track: r.track,
             source,
             savedAt: r.savedAt || Date.now(),
-            size: r.blob.size,
+            size: r.blob.size + (r.artworkBlob?.size || 0),
+            artworkUrl,
           };
         }
         setDownloads(map);

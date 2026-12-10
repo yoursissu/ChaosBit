@@ -14,7 +14,7 @@ function formatBytes(b: number): string {
 export function DownloadsView() {
   const { downloads, playTracks, removeDownload, toast, settings } = useApp();
   const entries = Object.values(downloads).sort((a, b) => b.savedAt - a.savedAt);
-  const tracks = entries.map((e) => e.track);
+  const tracks = entries.map((e) => ({ ...e.track, artwork: e.artworkUrl ?? e.track.artwork }));
   const totalBytes = entries.reduce((s, e) => s + (e.size || 0), 0);
   const autoCount = entries.filter((e) => e.source === "auto").length;
 

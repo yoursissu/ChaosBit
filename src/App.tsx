@@ -72,6 +72,16 @@ function TopBar() {
 
   useEffect(() => setTerm(""), [view.type, view.id]);
 
+  // Never show a broken image: hide any <img> that fails to load.
+  useEffect(() => {
+    const onError = (e: Event) => {
+      const target = e.target as HTMLImageElement | null;
+      if (target && target.tagName === "IMG") target.style.display = "none";
+    };
+    document.addEventListener("error", onError, true);
+    return () => document.removeEventListener("error", onError, true);
+  }, []);
+
   // A new screen closes the menu. Nothing else opens it.
   useEffect(() => {
     if (lastViewKey.current === viewKey) return;

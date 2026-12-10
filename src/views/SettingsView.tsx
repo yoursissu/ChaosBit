@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Cloud,
@@ -40,6 +40,7 @@ import {
   type Source,
 } from "../lib/sources";
 import type { Quality } from "../types";
+import type { LibrarySnapshot } from "../lib/cloud";
 
 const QUALITY_CHOICES: { value: Quality; label: string }[] = [
   { value: "high", label: "High" },
@@ -98,6 +99,9 @@ export function SettingsView() {
     audioTier,
     cloud,
     restoreFromCloud,
+    exportLibraryFile,
+    replaceLibrary,
+    mergeLibrary,
     linkSyncCode,
     syncNow,
     remoteSession,
@@ -132,6 +136,9 @@ export function SettingsView() {
   const [pushServer, setPushServer] = useState<boolean | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [muted, setMuted] = useState<string[]>(() => mutedArtists());
+  const [pendingImport, setPendingImport] = useState<LibrarySnapshot | null>(null);
+  const [importSettings, setImportSettings] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     void pushServerAvailable().then(setPushServer);
   }, []);
@@ -154,16 +161,48 @@ export function SettingsView() {
     setScrobbleConfig(next);
   };
 
-  const exportLibrary = () => {
-    const raw = localStorage.getItem("chaosbit:state:v1") ?? "{}";
-    const blob = new Blob([raw], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `chaosbit-library-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast("Library exported");
+  const handleImportFile = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as any;
+      if (!parsed || typeof parsed !== "object") throw new Error("Not a valid backup");
+      if (parsed.format !== "chaosbit-library") throw new Error("This is not a ChaosBit library backup");
+      if (parsed.version !== 1) {
+        if (typeof parsed.version === "number" && parsed.version > 1) {
+          throw new Error("This backup is from a newer version");
+        }
+        throw new Error("Unsupported backup version");
+      }
+      const snapshot: LibrarySnapshot = {
+        liked: Array.isArray(parsed.liked) ? parsed.liked : [],
+        playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
+        history: Array.isArray(parsed.history) ? parsed.history : [],
+        playCounts: parsed.playCounts && typeof parsed.playCounts === "object" ? parsed.playCounts : {},
+        artistPlays: parsed.artistPlays && typeof parsed.artistPlays === "object" ? parsed.artistPlays : {},
+        listenedSeconds: Number.isFinite(parsed.listenedSeconds) ? parsed.listenedSeconds : 0,
+        settings: parsed.settings && typeof parsed.settings === "object" ? parsed.settings : undefined,
+        follows: Array.isArray(parsed.follows) ? parsed.follows : [],
+      };
+      setPendingImport(snapshot);
+      setImportSettings(false);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not read backup file");
+    } finally {
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  };
+
+  const confirmReplace = () => {
+    if (!pendingImport) return;
+    replaceLibrary(pendingImport);
+    setPendingImport(null);
+  };
+
+  const confirmMerge = () => {
+    if (!pendingImport) return;
+    mergeLibrary(pendingImport, importSettings);
+    setPendingImport(null);
   };
 
   return (
@@ -867,12 +906,28 @@ export function SettingsView() {
         </div>
         <div className="setting-row">
           <span className="setting-text">
-            <strong>Export library</strong>
-            <em>Liked songs, playlists and history as JSON</em>
+            <strong>Back up library to file</strong>
+            <em>Liked songs, playlists and history as one JSON file</em>
           </span>
-          <button className="pill-btn" onClick={exportLibrary}>
-            <Download size={14} /> Export
+          <button className="pill-btn" onClick={() => void exportLibraryFile()}>
+            <Download size={14} /> Back up
           </button>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Restore library from file</strong>
+            <em>Pick a ChaosBit backup JSON</em>
+          </span>
+          <button className="pill-btn" onClick={() => importInputRef.current?.click()}>
+            <Upload size={14} /> Restore
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: "none" }}
+            onChange={(e) => void handleImportFile(e.target.files?.[0] ?? null)}
+          />
         </div>
         <div className="setting-row">
           <span className="setting-text">
@@ -1074,6 +1129,42 @@ export function SettingsView() {
         />
       </section>
 
+      {pendingImport && (
+        <div className="np-sheet" onClick={() => setPendingImport(null)}>
+          <div className="np-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="np-sheet-handle" />
+            <h3 className="np-sheet-title">Restore library from file</h3>
+            <p className="np-sheet-note">
+              {pendingImport.liked.length} liked · {pendingImport.playlists.length} playlists · {pendingImport.history.length} history
+            </p>
+            <label className="setting-row">
+              <span className="setting-text">
+                <strong>Also restore settings</strong>
+                <em>Keep your current settings if off</em>
+              </span>
+              <button
+                className={`switch ${importSettings ? "on" : ""}`}
+                onClick={() => setImportSettings((v) => !v)}
+                type="button"
+                aria-pressed={importSettings}
+              >
+                <span />
+              </button>
+            </label>
+            <div className="row-actions" style={{ marginTop: 12 }}>
+              <button className="pill-btn danger" onClick={confirmReplace}>
+                Replace library
+              </button>
+              <button className="pill-btn accent" onClick={confirmMerge}>
+                Merge with current
+              </button>
+              <button className="pill-btn" onClick={() => setPendingImport(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {pipelineOpen && <AudioPipeline onClose={() => setPipelineOpen(false)} />}
     </div>
   );

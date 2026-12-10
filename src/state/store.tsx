@@ -38,6 +38,7 @@ import {
   getLibrary,
   getSyncCode,
   putLibrary,
+  deviceLabel,
   readLastSync,
   writeLastSync,
   type LibrarySnapshot,
@@ -351,6 +352,12 @@ interface AppContextValue {
   cloud: CloudState;
   backupToCloud: () => Promise<void>;
   restoreFromCloud: () => Promise<void>;
+  /** Write the library to a local JSON file and share it. */
+  exportLibraryFile: () => Promise<void>;
+  /** Replace the whole library with a validated snapshot. */
+  replaceLibrary: (data: LibrarySnapshot) => void;
+  /** Merge a snapshot into the current library. */
+  mergeLibrary: (data: LibrarySnapshot, restoreSettings: boolean) => void;
   linkSyncCode: (code: string) => boolean;
   syncNow: () => Promise<void>;
   remoteSession: SessionState | null;
@@ -2777,6 +2784,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (data.follows?.length) setFollows(data.follows);
   }, []);
 
+  const replaceLibrary = useCallback((data: LibrarySnapshot) => {
+    applySnapshot(data);
+    toast("Library restored from file");
+  }, [applySnapshot, toast]);
+
+  const mergeLibrary = useCallback((data: LibrarySnapshot, restoreSettings: boolean) => {
+    const byId = (list: Track[]) => {
+      const m = new Map<string, Track>();
+      for (const t of list) if (t?.id) m.set(t.id, t);
+      return m;
+    };
+    setLiked((prev) => {
+      const m = byId(prev);
+      for (const t of data.liked ?? []) if (t?.id && !m.has(t.id)) m.set(t.id, t);
+      return [...m.values()];
+    });
+    setStoredPlaylists((prev) => {
+      const byPlaylistId = new Map(prev.map((p) => [p.id, p]));
+      for (const p of data.playlists ?? []) {
+        if (!p?.id) continue;
+        const existing = byPlaylistId.get(p.id);
+        if (!existing || (p.createdAt ?? 0) > (existing.createdAt ?? 0)) byPlaylistId.set(p.id, p);
+      }
+      // Add playlists with new ids.
+      const result = [...byPlaylistId.values()];
+      return result;
+    });
+    setHistory((prev) => {
+      const m = byId(prev);
+      for (const t of data.history ?? []) if (t?.id && !m.has(t.id)) m.set(t.id, t);
+      return [...m.values()];
+    });
+    setPlayCounts((prev) => {
+      const next = { ...prev };
+      for (const [id, count] of Object.entries(data.playCounts ?? {})) {
+        next[id] = Math.max(next[id] ?? 0, count ?? 0);
+      }
+      return next;
+    });
+    setArtistPlays((prev) => {
+      const next = { ...prev };
+      for (const [id, count] of Object.entries(data.artistPlays ?? {})) {
+        next[id] = Math.max(next[id] ?? 0, count ?? 0);
+      }
+      return next;
+    });
+    setListenedSeconds((prev) => Math.max(prev, data.listenedSeconds ?? 0));
+    if (restoreSettings && data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+    if (data.follows?.length) {
+      setFollows((prev) => [...new Set([...prev, ...data.follows!])]);
+    }
+    toast("Library merged from file");
+  }, [toast]);
+
+  const exportLibraryFile = useCallback(async () => {
+    const snapshot = {
+      format: "chaosbit-library",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      device: deviceLabel(),
+      liked,
+      playlists: storedPlaylists,
+      history,
+      playCounts,
+      artistPlays,
+      listenedSeconds,
+      settings,
+      follows,
+    };
+    const json = JSON.stringify(snapshot, null, 2);
+    const fileName = "chaosbit-library-v1.json";
+    try {
+      const { Filesystem, Directory, Encoding } = await import("@capacitor/filesystem");
+      const { Share } = await import("@capacitor/share");
+      let uri: string | null = null;
+      try {
+        const res = await Filesystem.writeFile({ path: fileName, data: json, directory: Directory.Cache, encoding: Encoding.UTF8 });
+        uri = res.uri;
+      } catch {
+        uri = null;
+      }
+      if (uri) {
+        try {
+          await Share.share({ title: "ChaosBit library backup", files: [uri], dialogTitle: "Save or share backup" });
+          toast("Library backed up to file");
+          return;
+        } catch {
+          /* fall through to web download */
+        }
+      }
+    } catch {
+      /* not native — fall through */
+    }
+    try {
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Library backed up to file");
+    } catch {
+      toast("Could not export library");
+    }
+  }, [artistPlays, follows, history, liked, listenedSeconds, playCounts, settings, storedPlaylists, toast]);
+
   const canPushOnNetwork = useCallback(() => {
     const net = stateRef.current.network;
     const s = stateRef.current.settings;
@@ -3065,6 +3179,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cloud: { configured: cloudConfigured, syncCode, lastSync, busy: cloudBusy, error: cloudError },
       backupToCloud,
       restoreFromCloud,
+      exportLibraryFile,
+      replaceLibrary,
+      mergeLibrary,
       linkSyncCode,
       syncNow,
       remoteSession,
@@ -3154,7 +3271,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode,       backupToCloud, restoreFromCloud, exportLibraryFile, replaceLibrary, mergeLibrary, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
       startRadio, stopRadio, radioSeed,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,

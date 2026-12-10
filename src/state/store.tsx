@@ -346,6 +346,9 @@ interface AppContextValue {
   updateSettings: (patch: Partial<Settings>) => void;
   toggleLike: (track: Track) => void;
   isLiked: (track: Track) => boolean;
+  removeLikedTrack: (trackId: string) => void;
+  removeLocalTrack: (trackId: string) => void;
+  updateTrackMetadata: (trackId: string, patch: Partial<Track>) => void;
   createPlaylist: (name: string, tracks?: Track[], rule?: PlaylistRule) => Playlist;
   deletePlaylist: (id: string) => void;
   renamePlaylist: (id: string, name: string) => void;
@@ -1772,6 +1775,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const isLiked = useCallback((track: Track) => likedIds.has(track.id), [likedIds]);
+
+  const removeLikedTrack = useCallback((trackId: string) => {
+    setLiked((list) => list.filter((t) => t.id !== trackId));
+  }, []);
+
+  const removeLocalTrack = useCallback((trackId: string) => {
+    setLocalTracks((list) => list.filter((t) => t.id !== trackId));
+  }, []);
+
+  const updateTrackMetadata = useCallback((trackId: string, patch: Partial<Track>) => {
+    setLiked((list) => list.map((t) => (t.id === trackId ? { ...t, ...patch } : t)));
+    setLocalTracks((list) => list.map((t) => (t.id === trackId ? { ...t, ...patch } : t)));
+    setStoredPlaylists((list) =>
+      list.map((pl) => ({
+        ...pl,
+        tracks: pl.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+      }))
+    );
+  }, []);
 
   const createPlaylist = useCallback(
     (name: string, tracks: Track[] = [], rule?: PlaylistRule) => {
@@ -3514,6 +3536,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateSettings,
       toggleLike,
       isLiked,
+      removeLikedTrack,
+      removeLocalTrack,
+      updateTrackMetadata,
       createPlaylist,
       deletePlaylist,
       renamePlaylist,

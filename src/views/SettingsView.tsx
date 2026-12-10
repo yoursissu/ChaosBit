@@ -895,13 +895,17 @@ export function SettingsView() {
             <strong>Offline downloads</strong>
             <em>{Object.keys(downloads).length} tracks saved in this browser</em>
           </span>
-          <button
-            className="pill-btn danger"
-            onClick={() => {
-              Object.keys(downloads).forEach((id) => void removeDownload(id));
-            }}
-          >
+                    <button className="pill-btn danger" onClick={() => { Object.keys(downloads).forEach((id) => void removeDownload(id)); }} >
             <Trash2 size={14} /> Remove all
+          </button>
+        </div>
+        <div className="setting-row">
+          <span className="setting-text">
+            <strong>Duplicates & cleanup</strong>
+            <em>Find duplicate songs and tidy missing info</em>
+          </span>
+          <button className="pill-btn" onClick={() => navigate({ type: "duplicates" })}>
+            Open
           </button>
         </div>
         <div className="setting-row">

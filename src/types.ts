@@ -190,7 +190,8 @@ export interface ViewState {
     | "spotify"
     | "youtube"
     | "room"
-    | "stream-health";
+    | "stream-health"
+    | "duplicates";
   id?: string;
   query?: string;
   title?: string;

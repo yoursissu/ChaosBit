@@ -27,6 +27,7 @@ import { SpotifyView } from "./views/SpotifyView";
 import { YouTubeView } from "./views/YouTubeView";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
+import { DuplicatesView } from "./views/Duplicates";
 import { StreamHealthView } from "./views/StreamHealthView";
 import { RoomView } from "./views/RoomView";
 import { AboutView } from "./views/AboutView";
@@ -225,6 +226,8 @@ export default function App() {
         return <RoomView />;
       case "settings":
         return <SettingsView />;
+      case "duplicates":
+        return <DuplicatesView />;
       case "stream-health":
         return <StreamHealthView />;
       case "about":

@@ -114,4 +114,17 @@ export default {
   "about.latest": "You're on the latest version",
   "about.offlineError": "Couldn't check for updates — check your connection and try again",
   "about.newerFound": "Update available",
+
+  "mix.dailyMix": "Daily Mix",
+  "mix.mix": "Mix",
+  "mix.band.morning": "Morning",
+  "mix.band.evening": "Evening",
+  "mix.band.night": "Night",
+  "mix.moreFrom": "More from",
+  "mix.genreStreak": "Your {genre} streak",
+  "mix.why.daily": "From your liked songs and listening history",
+  "mix.why.timeOfDay": "You played these most at this time of day",
+  "mix.why.timeOfDayFallback": "Based on your daytime listening",
+  "mix.why.moreFromArtist": "More from an artist you've been playing",
+  "mix.why.genreStreak": "Your recent genre streak",
 };

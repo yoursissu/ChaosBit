@@ -114,4 +114,17 @@ export default {
   "about.latest": "आप नवीनतम संस्करण पर हैं",
   "about.offlineError": "अपडेट चेक नहीं हो सका — कनेक्शन जांचें और फिर कोशिश करें",
   "about.newerFound": "अपडेट उपलब्ध",
+
+  "mix.dailyMix": "डेली मिक्स",
+  "mix.mix": "मिक्स",
+  "mix.band.morning": "सुबह",
+  "mix.band.evening": "शाम",
+  "mix.band.night": "रात",
+  "mix.moreFrom": "और",
+  "mix.genreStreak": "आपकी {genre} धारा",
+  "mix.why.daily": "आपके पसंदीदा गाने और सुनने का इतिहास से",
+  "mix.why.timeOfDay": "इस समय आपने ये सबसे ज़्यादा सुने",
+  "mix.why.timeOfDayFallback": "आपके दिन के सुनने पर आधारित",
+  "mix.why.moreFromArtist": "आप जिस आर्टिस्ट को ज़्यादा सुन रहे हैं उनके और गाने",
+  "mix.why.genreStreak": "आपकी हाल की धारा",
 };

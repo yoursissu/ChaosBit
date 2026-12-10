@@ -88,9 +88,17 @@ function writeCache(key: string, stamp: string, tracks: Track[]) {
 }
 
 /** A mix of liked songs, history and new catalog picks. Rebuilt once a day. */
-export async function curatedMix(liked: Track[], history: Track[], size = 20): Promise<Track[]> {
+export type TimeBand = "morning" | "evening" | "night";
+
+export function timeBandForHour(hour: number): TimeBand {
+  if (hour >= 5 && hour < 11) return "morning";
+  if (hour >= 17 && hour < 22) return "evening";
+  return "night";
+}
+
+export async function curatedMix(liked: Track[], history: Track[], size = 20, salt = ""): Promise<Track[]> {
   if (!liked.length && !history.length) return [];
-  const stamp = dayKey();
+  const stamp = salt ? `${dayKey()}:${salt}` : dayKey();
   const cached = readCache(MIX_KEY, stamp);
   if (cached) return cached.slice(0, size);
 
@@ -120,4 +128,137 @@ export async function quickPicks(liked: Track[], history: Track[], size = 8): Pr
   const fresh = await expand(seeds, exclude, size);
   if (fresh.length) writeCache(PICKS_KEY, stamp, fresh);
   return fresh;
+}
+
+export interface MoodMix {
+  id: string;
+  kind: "artist" | "genre";
+  label: string;
+  tracks: Track[];
+  whyKey: string;
+}
+
+const ARTIST_MIX_KEY = "chaosbit:mix:artist:v1";
+const GENRE_MIX_KEY = "chaosbit:mix:genre:v1";
+const TOD_MIX_KEY = "chaosbit:mix:tod:v1";
+
+function dedupeTracksById(tracks: Track[]): Track[] {
+  const seen = new Set<string>();
+  const out: Track[] = [];
+  for (const t of tracks) {
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    out.push(t);
+  }
+  return out;
+}
+
+async function buildArtistMix(artist: string, liked: Track[], history: Track[], size: number): Promise<Track[]> {
+  const stamp = `${dayKey()}:artist:${artist}`;
+  const cached = readCache(ARTIST_MIX_KEY, stamp);
+  if (cached) return cached.slice(0, size);
+
+  const base = dedupeTracksById([...liked.filter((t) => t.artist === artist), ...history.filter((t) => t.artist === artist)]);
+  const fresh = await expand([artist], new Set(base.map((t) => t.id)), Math.max(6, size - base.length));
+  const pool = [...base, ...fresh];
+  if (!pool.length) return [];
+  const random = seededRandom(hash(stamp));
+  const shuffled = pool
+    .map((t) => ({ t, k: random() }))
+    .sort((a, b) => a.k - b.k)
+    .map((x) => x.t)
+    .slice(0, size);
+  if (shuffled.length) writeCache(ARTIST_MIX_KEY, stamp, shuffled);
+  return shuffled;
+}
+
+async function buildGenreMix(genre: string, liked: Track[], history: Track[], size: number): Promise<Track[]> {
+  const stamp = `${dayKey()}:genre:${genre}`;
+  const cached = readCache(GENRE_MIX_KEY, stamp);
+  if (cached) return cached.slice(0, size);
+
+  const source = [...liked, ...history].filter((t) => {
+    const g = (t.genre || t.origin?.scene || "").toLowerCase();
+    return g === genre.toLowerCase();
+  });
+  const base = dedupeTracksById(source);
+  const seeds = seedArtists(base, base);
+  const fresh = await expand(seeds.length ? seeds : [], new Set(base.map((t) => t.id)), Math.max(6, size - base.length));
+  const pool = [...base, ...fresh];
+  if (!pool.length) return [];
+  const random = seededRandom(hash(stamp));
+  const shuffled = pool
+    .map((t) => ({ t, k: random() }))
+    .sort((a, b) => a.k - b.k)
+    .map((x) => x.t)
+    .slice(0, size);
+  if (shuffled.length) writeCache(GENRE_MIX_KEY, stamp, shuffled);
+  return shuffled;
+}
+
+export async function timeOfDayMix(
+  liked: Track[],
+  history: Track[],
+  playLog: { id: string; at: number; artist: string }[],
+  band: TimeBand,
+  size = 20
+): Promise<{ tracks: Track[]; fallback: boolean }> {
+  const recentIds = new Set(playLog.filter((e) => timeBandForHour(new Date(e.at).getHours()) === band).map((e) => e.id));
+  const bandHistory = history.filter((t) => recentIds.has(t.id));
+  if (!bandHistory.length) {
+    const tracks = await curatedMix(liked, history, size);
+    return { tracks, fallback: true };
+  }
+  const stamp = `${dayKey()}:tod:${band}`;
+  const cached = readCache(TOD_MIX_KEY, stamp);
+  if (cached) return { tracks: cached.slice(0, size), fallback: false };
+  const tracks = await curatedMix(liked, bandHistory, size, band);
+  if (tracks.length) writeCache(TOD_MIX_KEY, stamp, tracks);
+  return { tracks, fallback: false };
+}
+
+export async function moodMixes(
+  liked: Track[],
+  history: Track[],
+  playLog: { id: string; at: number; title: string; artist: string; duration: number }[],
+  size = 16
+): Promise<MoodMix[]> {
+  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recent = playLog.filter((e) => e.at >= cutoff);
+  if (!recent.length) return [];
+
+  const byId = new Map<string, Track>();
+  for (const t of [...history, ...liked]) byId.set(t.id, t);
+  const recentTracks = recent.map((e) => byId.get(e.id)).filter((t): t is Track => !!t);
+
+  const artistCounts = new Map<string, number>();
+  for (const e of recent) artistCounts.set(e.artist, (artistCounts.get(e.artist) ?? 0) + 1);
+  const topArtists = [...artistCounts.entries()]
+    .filter(([, c]) => c >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(([a]) => a);
+
+  const genreCounts = new Map<string, number>();
+  for (const t of recentTracks) {
+    const g = (t.genre || t.origin?.scene || "").trim();
+    if (!g) continue;
+    genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+  }
+  const topGenres = [...genreCounts.entries()]
+    .filter(([, c]) => c >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 1)
+    .map(([g]) => g);
+
+  const mixes: MoodMix[] = [];
+  for (const artist of topArtists) {
+    const tracks = await buildArtistMix(artist, liked, history, size);
+    if (tracks.length) mixes.push({ id: `artist:${artist}`, kind: "artist", label: artist, tracks, whyKey: "mix.why.moreFromArtist" });
+  }
+  for (const genre of topGenres) {
+    const tracks = await buildGenreMix(genre, liked, history, size);
+    if (tracks.length) mixes.push({ id: `genre:${genre}`, kind: "genre", label: genre, tracks, whyKey: "mix.why.genreStreak" });
+  }
+  return mixes.slice(0, 3);
 }

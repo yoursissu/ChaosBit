@@ -114,4 +114,17 @@ export default {
   "about.latest": "আপনি সর্বশেষ সংস্করণে আছেন",
   "about.offlineError": "আপডেট চেক হয়নি — সংযোগ চেক করে আবার চেষ্টা করুন",
   "about.newerFound": "আপডেট পাওয়া গেছে",
+
+  "mix.dailyMix": "দৈনিক মিক্স",
+  "mix.mix": "মিক্স",
+  "mix.band.morning": "সকাল",
+  "mix.band.evening": "সন্ধ্যা",
+  "mix.band.night": "রাত",
+  "mix.moreFrom": "আরও",
+  "mix.genreStreak": "আপনার {genre} ধারা",
+  "mix.why.daily": "আপনার পছন্দের গান ও শোনার ইতিহাস থেকে",
+  "mix.why.timeOfDay": "এই সময়ে আপনি এগুলো বেশি শুনেছেন",
+  "mix.why.timeOfDayFallback": "আপনার দিনের শোনার উপর ভিত্তি করে",
+  "mix.why.moreFromArtist": "আপনি যে শিল্পী বেশি শুনেছেন তার আরও গান",
+  "mix.why.genreStreak": "আপনার সাম্প্রতিক ধারা",
 };

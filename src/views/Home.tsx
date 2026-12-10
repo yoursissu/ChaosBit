@@ -5,6 +5,8 @@ import { useGeoCountry } from "../lib/geo";
 import { loadRegionFeed, profileFor, type RegionLane } from "../lib/regionCatalog";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
+import { curatedMix, timeOfDayMix, moodMixes, timeBandForHour, type MoodMix, type TimeBand } from "../lib/recommend";
 import { MiniTrackCard, Section, Shelf, TrackCard } from "../components/Cards";
 import { TopArtists } from "../components/TopArtists";
 
@@ -96,9 +98,43 @@ function SkeletonShelf() {
 }
 
 export function Home() {
-  const { playTracks, navigate, history, liked, toast } = useApp();
+  const { playTracks, navigate, history, liked, toast, createPlaylist, playLog } = useApp();
+  const { t } = useI18n();
   const { lanes, loading, country } = useRegionLanes();
   const featured = lanes[0];
+
+  const [dailyTracks, setDailyTracks] = useState<Track[]>([]);
+  const [moods, setMoods] = useState<MoodMix[]>([]);
+  const [selectedBand, setSelectedBand] = useState<TimeBand>(() => timeBandForHour(new Date().getHours()));
+  const [bandCache, setBandCache] = useState<Partial<Record<TimeBand, { tracks: Track[]; fallback: boolean }>>>({});
+
+  useEffect(() => {
+    setDailyTracks([]);
+    setMoods([]);
+    setBandCache({});
+    setSelectedBand(timeBandForHour(new Date().getHours()));
+    if (!liked.length && !history.length) return;
+    let cancelled = false;
+    (async () => {
+      const daily = await curatedMix(liked, history, 20);
+      const mood = await moodMixes(liked, history, playLog, 16);
+      if (cancelled) return;
+      setDailyTracks(daily);
+      setMoods(mood);
+    })();
+    return () => { cancelled = true; };
+  }, [liked, history, playLog]);
+
+  useEffect(() => {
+    if (!liked.length && !history.length) return;
+    if (bandCache[selectedBand]) return;
+    let cancelled = false;
+    timeOfDayMix(liked, history, playLog, selectedBand, 20).then((res) => {
+      if (cancelled) return;
+      setBandCache((prev) => ({ ...prev, [selectedBand]: res }));
+    });
+    return () => { cancelled = true; };
+  }, [selectedBand, liked, history, playLog, bandCache]);
 
   /** Ten songs from what the user already plays and likes. */
   const taste = useMemo(() => {
@@ -178,6 +214,87 @@ export function Home() {
           </Shelf>
         </Section>
       )}
+
+      {dailyTracks.length > 0 && (
+        <Section
+          title={t("mix.dailyMix")}
+          subtitle={t("mix.why.daily")}
+          action={
+            <>
+              <button className="pill-btn ghost" onClick={() => playTracks(dailyTracks, 0, t("mix.dailyMix"))}>
+                <Play size={13} fill="currentColor" /> {t("player.play")}
+              </button>
+              <button className="pill-btn ghost" onClick={() => createPlaylist(t("mix.dailyMix"), dailyTracks)}>
+                {t("common.save")}
+              </button>
+            </>
+          }
+        >
+          <Shelf className="shelf-rect">
+            {dailyTracks.map((track, i) => (
+              <TrackCard key={`daily-${track.id}`} track={track} tracks={dailyTracks} index={i} />
+            ))}
+          </Shelf>
+        </Section>
+      )}
+
+      {(liked.length > 0 || history.length > 0) && bandCache[selectedBand]?.tracks?.length ? (
+        <Section
+          title={`${t(`mix.band.${selectedBand}`)} ${t("mix.mix")}`}
+          subtitle={bandCache[selectedBand]!.fallback ? t("mix.why.timeOfDayFallback") : t("mix.why.timeOfDay")}
+          action={
+            <>
+              <button className="pill-btn ghost" onClick={() => playTracks(bandCache[selectedBand]!.tracks, 0, `${t(`mix.band.${selectedBand}`)} ${t("mix.mix")}`)}>
+                <Play size={13} fill="currentColor" /> {t("player.play")}
+              </button>
+              <button className="pill-btn ghost" onClick={() => createPlaylist(`${t(`mix.band.${selectedBand}`)} ${t("mix.mix")}`, bandCache[selectedBand]!.tracks)}>
+                {t("common.save")}
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: "flex", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+            {(["morning", "evening", "night"] as TimeBand[]).map((b) => (
+              <button
+                key={b}
+                className={`pill-btn ${selectedBand === b ? "accent" : "ghost"}`}
+                onClick={() => setSelectedBand(b)}
+              >
+                {t(`mix.band.${b}`)}
+              </button>
+            ))}
+          </div>
+          <Shelf className="shelf-rect">
+            {bandCache[selectedBand]!.tracks.map((track, i) => (
+              <TrackCard key={`tod-${selectedBand}-${track.id}`} track={track} tracks={bandCache[selectedBand]!.tracks} index={i} />
+            ))}
+          </Shelf>
+        </Section>
+      ) : null}
+
+      {moods.map((mix) => (
+        <Section
+          key={mix.id}
+          title={mix.kind === "artist" ? `${t("mix.moreFrom")} ${mix.label}` : t("mix.genreStreak").replace("{genre}", mix.label)}
+          subtitle={t(mix.whyKey)}
+          action={
+            <>
+              <button className="pill-btn ghost" onClick={() => playTracks(mix.tracks, 0, mix.label)}>
+                <Play size={13} fill="currentColor" /> {t("player.play")}
+              </button>
+              <button className="pill-btn ghost" onClick={() => createPlaylist(mix.label, mix.tracks)}>
+                {t("common.save")}
+              </button>
+            </>
+          }
+        >
+          <Shelf className="shelf-rect">
+            {mix.tracks.map((track, i) => (
+              <TrackCard key={`${mix.id}-${track.id}`} track={track} tracks={mix.tracks} index={i} />
+            ))}
+          </Shelf>
+        </Section>
+      ))}
 
       {history.length > 0 && (
         <Section title="Jump back in" subtitle="Slide to pick up where you left off">

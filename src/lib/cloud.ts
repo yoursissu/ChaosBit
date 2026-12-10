@@ -135,20 +135,29 @@ export async function putLibrary(snapshot: LibrarySnapshot, token?: string): Pro
   return at ?? new Date().toISOString();
 }
 
+export interface CloudLibraryResult {
+  snapshot: LibrarySnapshot | null;
+  savedAt: number | null;
+}
+
 /** Download the signed-in account's library, or this device's code-scoped one. */
-export async function getLibrary(token?: string): Promise<LibrarySnapshot | null> {
+export async function getLibrary(token?: string): Promise<CloudLibraryResult> {
   const data = token
     ? await rpc<CloudPayload | null>("library_get_user", {}, token)
     : await rpc<CloudPayload | null>("library_get", { p_id: getSyncCode() });
-  if (!data) return null;
+  if (!data) return { snapshot: null, savedAt: null };
+  const savedAt = data.meta?.savedAt ? Date.parse(data.meta.savedAt) : null;
   return {
-    liked: data.liked ?? [],
-    playlists: data.playlists ?? [],
-    history: data.history ?? [],
-    playCounts: data.playCounts ?? {},
-    artistPlays: data.artistPlays ?? {},
-    listenedSeconds: data.listenedSeconds ?? 0,
-    settings: data.settings,
-    follows: Array.isArray(data.follows) ? data.follows : [],
+    snapshot: {
+      liked: data.liked ?? [],
+      playlists: data.playlists ?? [],
+      history: data.history ?? [],
+      playCounts: data.playCounts ?? {},
+      artistPlays: data.artistPlays ?? {},
+      listenedSeconds: data.listenedSeconds ?? 0,
+      settings: data.settings,
+      follows: Array.isArray(data.follows) ? data.follows : [],
+    },
+    savedAt: Number.isFinite(savedAt as number) ? (savedAt as number) : null,
   };
 }

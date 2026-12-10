@@ -328,6 +328,7 @@ interface AppContextValue {
   backupToCloud: () => Promise<void>;
   restoreFromCloud: () => Promise<void>;
   linkSyncCode: (code: string) => boolean;
+  syncNow: () => Promise<void>;
   authConfigured: boolean;
   account: AuthUser | null;
   userId: string;
@@ -424,6 +425,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const preResolveGenRef = useRef(0);
   const preResolveTargetRef = useRef<string | null>(null);
   const autoCacheInFlightRef = useRef<Set<string>>(new Set());
+  const syncTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef<boolean>(false);
+  const applyingRemoteRef = useRef<boolean>(false);
+  const readyRef = useRef<boolean>(false);
+  const prevSnapshotRef = useRef<string | null>(null);
   const mediaErrorRef = useRef<string | null>(null);
   const streamMetaRef = useRef<{ url: string; mimeType?: string } | null>(null);
 
@@ -2288,7 +2294,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCloudBusy(true);
     setCloudError(null);
     try {
-      const data = await getLibrary((await ensureAccessToken()) ?? undefined);
+      const result = await getLibrary((await ensureAccessToken()) ?? undefined);
+      const data = result.snapshot;
       if (!data) {
         toast("No cloud backup found yet");
         return;
@@ -2301,7 +2308,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setListenedSeconds(data.listenedSeconds);
       if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
       if (data.follows?.length) setFollows(data.follows);
-      const stamp = Date.now();
+      const stamp = result.savedAt ?? Date.now();
       setLastSync(stamp);
       writeLastSync(stamp);
       toast(`Restored ${data.liked.length} likes · ${data.playlists.length} playlists from the cloud`);
@@ -2326,6 +2333,153 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [toast]
   );
+
+  const serializeLibrary = useCallback(() => {
+    return JSON.stringify({
+      liked,
+      playlists,
+      history,
+      playCounts,
+      artistPlays,
+      listenedSeconds,
+      settings,
+      follows,
+    });
+  }, [artistPlays, follows, history, liked, listenedSeconds, playCounts, playlists, settings]);
+
+  const applySnapshot = useCallback((data: LibrarySnapshot) => {
+    setLiked(data.liked ?? []);
+    setPlaylists(data.playlists ?? []);
+    setHistory(data.history ?? []);
+    setPlayCounts(data.playCounts ?? {});
+    setArtistPlays(data.artistPlays ?? {});
+    setListenedSeconds(data.listenedSeconds ?? 0);
+    if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+    if (data.follows?.length) setFollows(data.follows);
+  }, []);
+
+  const canPushOnNetwork = useCallback(() => {
+    const net = stateRef.current.network;
+    const s = stateRef.current.settings;
+    if (net.saveData) return false;
+    if (net.kind === "cellular" && !s.autoCacheOnMobileData) return false;
+    return true;
+  }, []);
+
+  const pushLibraryNow = useCallback(async () => {
+    if (!cloudConfigured) return;
+    if (!localStorage.getItem("chaosbit:sync-code")) return;
+    if (!canPushOnNetwork()) return;
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      const snapshot: LibrarySnapshot = {
+        liked,
+        playlists,
+        history,
+        playCounts,
+        artistPlays,
+        listenedSeconds,
+        settings,
+        follows,
+      };
+      const token = await ensureAccessToken();
+      const at = await putLibrary(snapshot, token ?? undefined);
+      const stamp = Date.parse(at) || Date.now();
+      setLastSync(stamp);
+      writeLastSync(stamp);
+      dirtyRef.current = false;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Push failed";
+      const reason = /fetch|network|offline/i.test(message) ? "offline" : message;
+      setCloudError(reason);
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [artistPlays, canPushOnNetwork, follows, history, liked, listenedSeconds, playCounts, playlists, settings]);
+
+  const pullLibraryNow = useCallback(async () => {
+    if (!cloudConfigured) return;
+    if (!localStorage.getItem("chaosbit:sync-code")) return;
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      const token = await ensureAccessToken();
+      const { snapshot, savedAt } = await getLibrary(token ?? undefined);
+      const localLast = readLastSync();
+      if (snapshot && savedAt && (!localLast || savedAt > localLast)) {
+        const wasDirty = dirtyRef.current;
+        applyingRemoteRef.current = true;
+        applySnapshot(snapshot);
+        applyingRemoteRef.current = false;
+        writeLastSync(savedAt);
+        setLastSync(savedAt);
+        dirtyRef.current = false;
+        if (wasDirty) toast("Remote library was newer; replaced local copy");
+      } else if (savedAt && localLast && savedAt < localLast) {
+        if (canPushOnNetwork()) await pushLibraryNow();
+      } else if (!snapshot && dirtyRef.current && canPushOnNetwork()) {
+        await pushLibraryNow();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Sync failed";
+      const reason = /fetch|network|offline/i.test(message) ? "offline" : message;
+      setCloudError(reason);
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [applySnapshot, canPushOnNetwork, pushLibraryNow, toast]);
+
+  const syncNow = useCallback(async () => {
+    await pullLibraryNow();
+    if (dirtyRef.current) await pushLibraryNow();
+  }, [pullLibraryNow, pushLibraryNow]);
+
+  const scheduleAutoPush = useCallback(() => {
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      if (dirtyRef.current) void pushLibraryNow();
+    }, 10000);
+  }, [pushLibraryNow]);
+
+  // Debounced auto-push after local library changes.
+  useEffect(() => {
+    if (!readyRef.current || applyingRemoteRef.current) return;
+    const snap = serializeLibrary();
+    if (prevSnapshotRef.current === null) {
+      prevSnapshotRef.current = snap;
+      return;
+    }
+    if (prevSnapshotRef.current === snap) return;
+    prevSnapshotRef.current = snap;
+    dirtyRef.current = true;
+    scheduleAutoPush();
+  }, [liked, playlists, history, playCounts, artistPlays, listenedSeconds, settings, follows, serializeLibrary, scheduleAutoPush]);
+
+  // Auto cloud sync: pull on launch + foreground return.
+  useEffect(() => {
+    if (!cloudConfigured) {
+      readyRef.current = true;
+      prevSnapshotRef.current = serializeLibrary();
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      await pullLibraryNow();
+      if (cancelled) return;
+      readyRef.current = true;
+      prevSnapshotRef.current = serializeLibrary();
+    })();
+    const onVis = () => {
+      if (document.visibilityState === "visible") void pullLibraryNow();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     if (!authConfigured) {
@@ -2402,6 +2556,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       backupToCloud,
       restoreFromCloud,
       linkSyncCode,
+      syncNow,
       authConfigured,
       account,
       userId,
@@ -2467,7 +2622,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,

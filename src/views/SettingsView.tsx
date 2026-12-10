@@ -94,9 +94,9 @@ export function SettingsView() {
     network,
     audioTier,
     cloud,
-    backupToCloud,
     restoreFromCloud,
     linkSyncCode,
+    syncNow,
     authConfigured,
     account,
     signInWithGoogle,
@@ -574,18 +574,20 @@ export function SettingsView() {
           <>
             <div className="setting-row">
               <span className="setting-text">
-                <strong>{cloud.busy ? "Syncing…" : "Library backup"}</strong>
+                <strong>Sync status</strong>
                 <em>
-                  {cloud.error
-                    ? cloud.error
-                    : cloud.lastSync
-                      ? `Last synced ${new Date(cloud.lastSync).toLocaleString()}`
-                      : "No backup from this device yet"}
+                  {cloud.busy
+                    ? "Syncing…"
+                    : cloud.error
+                      ? `Sync failed — ${cloud.error} · Retry`
+                      : cloud.lastSync
+                        ? `Synced · ${new Date(cloud.lastSync).toLocaleString()}`
+                        : "Not synced yet"}
                 </em>
               </span>
               <div className="row-actions">
-                <button className="pill-btn accent" disabled={cloud.busy} onClick={() => void backupToCloud()}>
-                  <Upload size={14} /> Back up
+                <button className="pill-btn accent" disabled={cloud.busy} onClick={() => void syncNow()}>
+                  <Upload size={14} /> Sync now
                 </button>
                 <button
                   className="pill-btn"
@@ -596,6 +598,11 @@ export function SettingsView() {
                 >
                   <Download size={14} /> Restore
                 </button>
+                {cloud.error && (
+                  <button className="pill-btn" disabled={cloud.busy} onClick={() => void syncNow()}>
+                    Retry
+                  </button>
+                )}
               </div>
             </div>
             <div className="setting-row">

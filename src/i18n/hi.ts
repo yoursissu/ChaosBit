@@ -157,4 +157,15 @@ export default {
   "search.noResultsHint": "स्पेलिंग जांचें या दूसरा गाना या आर्टिस्ट आज़माएं।",
   "about.replayIntro": "इंट्रो फिर देखें",
   "about.replayIntroHint": "पहली बार का ऑनबोर्डिंग फिर दिखाएं",
+
+  "stats.streak.current": "वर्तमान स्ट्रीक",
+  "stats.streak.best": "सबसे अच्छी स्ट्रीक",
+  "stats.streak.day": "दिन",
+  "stats.streak.days": "दिन",
+  "stats.streak.noStreak": "अभी कोई स्ट्रीक नहीं — आज कुछ सुनें",
+  "stats.patterns.title": "सुनने के पैटर्न",
+  "stats.patterns.mostActiveHour": "आप सबसे ज़्यादा सुनते हैं",
+  "stats.patterns.bestDay": "सबसे अच्छा दिन:",
+  "stats.patterns.topSong": "शीर्ष गाना",
+  "stats.clearConfirm": "सभी सुनने का इतिहास और स्ट्रीक हटाएं?",
 };

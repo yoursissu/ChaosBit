@@ -157,4 +157,15 @@ export default {
   "search.noResultsHint": "check the spelling or try another song or artist.",
   "about.replayIntro": "Replay intro",
   "about.replayIntroHint": "Show the first-run onboarding again",
+
+  "stats.streak.current": "Current streak",
+  "stats.streak.best": "Best streak",
+  "stats.streak.day": "day",
+  "stats.streak.days": "days",
+  "stats.streak.noStreak": "No streak yet — play something today",
+  "stats.patterns.title": "Listening patterns",
+  "stats.patterns.mostActiveHour": "You listen most around",
+  "stats.patterns.bestDay": "Best day:",
+  "stats.patterns.topSong": "top song",
+  "stats.clearConfirm": "Clear all listening history and streaks?",
 };

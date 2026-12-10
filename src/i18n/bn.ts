@@ -157,4 +157,15 @@ export default {
   "search.noResultsHint": "বানান চেক করুন বা অন্য গান বা শিল্পী চেষ্টা করুন।",
   "about.replayIntro": "ইন্ট্রো আবার দেখুন",
   "about.replayIntroHint": "প্রথমবারের অনবোর্ডিং আবার দেখান",
+
+  "stats.streak.current": "বর্তমান স্ট্রিক",
+  "stats.streak.best": "সেরা স্ট্রিক",
+  "stats.streak.day": "দিন",
+  "stats.streak.days": "দিন",
+  "stats.streak.noStreak": "এখনো কোনো স্ট্রিক নেই — আজ একটি গান বাজান",
+  "stats.patterns.title": "শোনার ধরণ",
+  "stats.patterns.mostActiveHour": "আপনি সবচেয়ে বেশি শোনেন",
+  "stats.patterns.bestDay": "সেরা দিন:",
+  "stats.patterns.topSong": "শীর্ষ গান",
+  "stats.clearConfirm": "সব শোনার ইতিহাস ও স্ট্রিক মুছে ফেলবেন?",
 };

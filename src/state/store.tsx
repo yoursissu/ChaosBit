@@ -27,6 +27,7 @@ import { deleteDownload, listDownloads } from "../lib/db";
 import { DownloadManager, type DownloadQueueItem } from "../lib/downloadManager";
 import { useNetwork, type NetworkState } from "../lib/network";
 import { lookupTrack, lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
+import { fetchLyrics } from "../lib/lyrics";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
@@ -843,8 +844,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     roomChannelRef.current.send({ type: "broadcast", event: "queue", payload: { tracks: roomQueue, votes: roomVotes } });
   }, [roomMode, roomQueue, roomVotes]);
 
-  const stateRef = useRef({ queue, index, settings, downloads, network });
-  stateRef.current = { queue, index, settings, downloads, network };
+  const stateRef = useRef({ queue, index, settings, downloads, network, liked });
+  stateRef.current = { queue, index, settings, downloads, network, liked };
   // Per-network quality: Wi-Fi/Ethernet use their own ceiling, mobile data its own.
   const audioTier: Quality =
     network.kind === "cellular"
@@ -2321,6 +2322,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }));
         if (source === "manual") toast(`Saved offline — ${(blob.size / 1048576).toFixed(1)} MB`);
         if (source === "auto") void enforceAutoCacheLimits();
+        // Cache lyrics alongside the download when allowed.
+        const cellular = stateRef.current.network.kind === "cellular";
+        if (!(source === "auto" && cellular && !stateRef.current.settings.autoCacheOnMobileData)) {
+          const liked = stateRef.current.liked.some((t) => t.id === track.id);
+          void fetchLyrics(track, liked).catch(() => undefined);
+        }
       },
       toast,
     });

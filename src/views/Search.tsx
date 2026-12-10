@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Search as SearchIcon, Play, X, Loader, Mic2 } from "lucide-react";
 import { searchEverything, searchTracks } from "../lib/api";
+import { searchCachedLyrics } from "../lib/lyrics";
 import { useGeoCountry } from "../lib/geo";
 import { languageName, profileFor } from "../lib/regionCatalog";
 import type { AlbumRef, ArtistRef, Track } from "../types";
@@ -21,6 +22,7 @@ export function SearchView() {
   const [lang, setLang] = useState<string | null>(null);
   const [term, setTerm] = useState(view.query ?? "");
   const [tracks, setTracks] = useState<Track[]>([]);
+  const [lyricHits, setLyricHits] = useState<{ track: Track; line: string }[]>([]);
   const [artists, setArtists] = useState<ArtistRef[]>([]);
   const [albums, setAlbums] = useState<AlbumRef[]>([]);
   const [loading, setLoading] = useState(false);
@@ -98,7 +100,22 @@ export function SearchView() {
     };
   }, [term, country, lang]);
 
-  const hasResults = tracks.length > 0 || albums.length > 0 || artists.length > 0;
+  useEffect(() => {
+    const q = term.trim();
+    if (q.length < 2) {
+      setLyricHits([]);
+      return;
+    }
+    let cancelled = false;
+    void searchCachedLyrics(q).then((hits) => {
+      if (!cancelled) setLyricHits(hits);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [term]);
+
+  const hasResults = tracks.length > 0 || albums.length > 0 || artists.length > 0 || lyricHits.length > 0;
 
   return (
     <div className="view">
@@ -231,6 +248,25 @@ export function SearchView() {
                   />
                 ))}
               </Shelf>
+            </Section>
+          )}
+
+          {lyricHits.length > 0 && (
+            <Section title="Lyrics" subtitle="Searching your saved lyrics">
+              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                {lyricHits.map((h) => (
+                  <li key={h.track.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--track)" }}>
+                    <button
+                      className="row-artist"
+                      onClick={() => playTracks([h.track], 0, h.track.title)}
+                      style={{ display: "block", textAlign: "left" }}
+                    >
+                      <strong>{h.track.title}</strong> <em>· {h.track.artist}</em>
+                      <div style={{ fontSize: 12, opacity: 0.7 }}>…{h.line}…</div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </Section>
           )}
         </>

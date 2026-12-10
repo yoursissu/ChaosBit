@@ -90,7 +90,7 @@ export function NowPlaying() {
     let cancelled = false;
     setLyrics(null);
     setLyricsState("loading");
-    fetchLyrics(currentTrack)
+    fetchLyrics(currentTrack, isLiked(currentTrack))
       .then((result) => {
         if (cancelled) return;
         setLyrics(result);

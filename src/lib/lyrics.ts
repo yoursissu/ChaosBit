@@ -1,4 +1,5 @@
 import type { LyricLine, Track } from "../types";
+import { getLyricsCache, saveLyricsCache, listLyricsCache } from "../lib/db";
 
 interface LrclibResult {
   id?: number;
@@ -56,9 +57,24 @@ function fromPlain(text: string, duration: number): LyricLine[] {
   }));
 }
 
-export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
-  const key = `${track.title}::${track.artist}`.toLowerCase();
+export async function fetchLyrics(track: Track, liked = false): Promise<LyricsResult | null> {
+  const key = track.id || `${track.title}::${track.artist}`.toLowerCase();
   if (memory.has(key)) return memory.get(key)!;
+
+  try {
+    const cached = await getLyricsCache(key);
+    if (cached) {
+      memory.set(key, cached.result ?? null);
+      // refresh liked flag
+      if (cached.liked !== liked) {
+        cached.liked = liked;
+        void saveLyricsCache({ ...cached, liked });
+      }
+      return cached.result ?? null;
+    }
+  } catch {
+    /* ignore cache errors */
+  }
 
   const params = new URLSearchParams({
     artist_name: track.artist,
@@ -75,6 +91,7 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
       const data = (await res.json()) as LrclibResult;
       if (data.instrumental) {
         memory.set(key, null);
+        void saveLyricsCache({ id: key, track, result: null, savedAt: Date.now(), liked });
         return null;
       }
       const highlight = readHighlight(data);
@@ -83,6 +100,7 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
         if (lines.length) {
           const result: LyricsResult = { lines, synced: true, highlight };
           memory.set(key, result);
+          void saveLyricsCache({ id: key, track, result, savedAt: Date.now(), liked });
           return result;
         }
       }
@@ -93,6 +111,7 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
           highlight,
         };
         memory.set(key, result);
+        void saveLyricsCache({ id: key, track, result, savedAt: Date.now(), liked });
         return result;
       }
     }
@@ -113,6 +132,7 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
           highlight: null,
         };
         memory.set(key, result);
+        void saveLyricsCache({ id: key, track, result, savedAt: Date.now(), liked });
         return result;
       }
     }
@@ -121,6 +141,7 @@ export async function fetchLyrics(track: Track): Promise<LyricsResult | null> {
   }
 
   memory.set(key, null);
+  void saveLyricsCache({ id: key, track, result: null, savedAt: Date.now(), liked });
   return null;
 }
 
@@ -142,6 +163,21 @@ export function offsetLines(lines: LyricLine[], offset: number): LyricLine[] {
     time: Math.max(0, line.time + offset),
     words: line.words.map((w) => ({ ...w, time: Math.max(0, w.time + offset) })),
   }));
+}
+
+export async function searchCachedLyrics(phrase: string): Promise<{ track: Track; line: string }[]> {
+  const q = phrase.trim().toLowerCase();
+  if (q.length < 2) return [];
+  const records = await listLyricsCache();
+  const out: { track: Track; line: string }[] = [];
+  for (const r of records) {
+    const lines: LyricLine[] = r.result?.lines ?? [];
+    const match = lines.find((l) => l.text.toLowerCase().includes(q));
+    if (match && r.track) {
+      out.push({ track: r.track, line: match.text });
+    }
+  }
+  return out;
 }
 
 export function activeLyricIndex(lines: LyricLine[], time: number): number {

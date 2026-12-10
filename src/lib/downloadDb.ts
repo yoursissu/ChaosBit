@@ -3,7 +3,8 @@ import type { Track } from "../types";
 const DB_NAME = "chaosbit-offline";
 const STORE_TRACKS = "tracks";
 const STORE_QUEUE = "queue";
-const VERSION = 2;
+const STORE_LYRICS = "lyrics";
+const VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -15,6 +16,7 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_TRACKS)) db.createObjectStore(STORE_TRACKS, { keyPath: "id" });
       if (!db.objectStoreNames.contains(STORE_QUEUE)) db.createObjectStore(STORE_QUEUE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORE_LYRICS)) db.createObjectStore(STORE_LYRICS, { keyPath: "id" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

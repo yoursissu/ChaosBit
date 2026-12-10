@@ -3,7 +3,8 @@ import type { Track } from "../types";
 const DB_NAME = "chaosbit-offline";
 const STORE = "tracks";
 const STORE_QUEUE = "queue";
-const VERSION = 2;
+const STORE_LYRICS = "lyrics";
+const VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -15,6 +16,7 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
       if (!db.objectStoreNames.contains(STORE_QUEUE)) db.createObjectStore(STORE_QUEUE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORE_LYRICS)) db.createObjectStore(STORE_LYRICS, { keyPath: "id" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -112,6 +114,74 @@ export async function clearDownloads(): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
     tx.objectStore(STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export interface StoredLyrics {
+  id: string;
+  track: any;
+  result: any;
+  savedAt: number;
+  liked: boolean;
+}
+
+export async function getLyricsCache(id: string): Promise<StoredLyrics | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_LYRICS, "readonly");
+    const req = tx.objectStore(STORE_LYRICS).get(id);
+    req.onsuccess = () => resolve((req.result as StoredLyrics) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveLyricsCache(record: StoredLyrics): Promise<void> {
+  const db = await openDb();
+  // evict if needed
+  const all: StoredLyrics[] = await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_LYRICS, "readonly");
+    const req = tx.objectStore(STORE_LYRICS).getAll();
+    req.onsuccess = () => resolve((req.result as StoredLyrics[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+  if (all.length >= 200 && !all.some((r) => r.id === record.id)) {
+    const pool = all.filter((r) => !r.liked && r.id !== record.id);
+    const candidates = pool.length ? pool : all.filter((r) => r.id !== record.id);
+    candidates.sort((a, b) => a.savedAt - b.savedAt);
+    if (candidates[0]) {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_LYRICS, "readwrite");
+        tx.objectStore(STORE_LYRICS).delete(candidates[0].id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_LYRICS, "readwrite");
+    tx.objectStore(STORE_LYRICS).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function listLyricsCache(): Promise<StoredLyrics[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_LYRICS, "readonly");
+    const req = tx.objectStore(STORE_LYRICS).getAll();
+    req.onsuccess = () => resolve((req.result as StoredLyrics[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteLyricsCache(id: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_LYRICS, "readwrite");
+    tx.objectStore(STORE_LYRICS).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

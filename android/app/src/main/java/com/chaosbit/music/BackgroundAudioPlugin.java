@@ -102,7 +102,7 @@ public class BackgroundAudioPlugin extends Plugin {
         try { duration = call.getDouble("duration", 0.0); } catch (Exception ignored) {}
         double position = 0;
         try { position = call.getDouble("position", 0.0); } catch (Exception ignored) {}
-        boolean hasPlaying = call.hasOption("playing");
+        boolean hasPlaying = call.getData() != null && call.getData().has("playing");
         boolean playing = call.getBoolean("playing", true);
         Intent i = new Intent(getContext(), PlaybackService.class);
         i.setAction(PlaybackService.ACTION_UPDATE);

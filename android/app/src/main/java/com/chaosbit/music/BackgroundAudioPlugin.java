@@ -29,6 +29,24 @@ public class BackgroundAudioPlugin extends Plugin {
         return instance;
     }
 
+    /**
+     * Called by PlaybackService (which is not a Plugin subclass) to forward
+     * control events (play/pause/next/prev/seek) to the web app.
+     * Plugin.notifyListeners is protected, so it cannot be called from the
+     * service directly; this public wrapper runs it from inside the plugin.
+     */
+    public void emitControl(com.getcapacitor.JSObject data) {
+        notifyListeners("control", data);
+    }
+
+    /**
+     * Called by PlaybackService to forward audio-focus events
+     * (loss/transient/duck/gain) to the web app.
+     */
+    public void emitAudioFocus(com.getcapacitor.JSObject data) {
+        notifyListeners("audioFocus", data);
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         String title = call.getString("title", "");

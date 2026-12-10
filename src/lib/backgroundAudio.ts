@@ -22,7 +22,9 @@ function isNative(): boolean {
   }
 }
 
-export async function bgStart(meta: { title: string; artist: string; album?: string; artworkUrl?: string }): Promise<void> {
+export type BgMeta = { title: string; artist: string; album?: string; artworkUrl?: string; playing?: boolean; position?: number; duration?: number };
+
+export async function bgStart(meta: BgMeta): Promise<void> {
   if (!isNative() || !plugin) return;
   try { await plugin.start(meta); } catch { /* ignore */ }
 }
@@ -32,7 +34,7 @@ export async function bgStop(): Promise<void> {
   try { await plugin.stop(); } catch { /* ignore */ }
 }
 
-export async function bgUpdate(meta: { title: string; artist: string; album?: string; artworkUrl?: string }): Promise<void> {
+export async function bgUpdate(meta: BgMeta): Promise<void> {
   if (!isNative() || !plugin) return;
   try { await plugin.update(meta); } catch { /* ignore */ }
 }

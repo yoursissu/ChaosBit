@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 
+import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 
@@ -64,6 +65,8 @@ public class PlaybackService extends android.app.Service {
     private String album = "";
     private String artworkUrl = "";
     private boolean isPlaying = false;
+    private long durationMs = 0;
+    private long positionMs = 0;
 
     @Override
     public void onCreate() {
@@ -81,7 +84,7 @@ public class PlaybackService extends android.app.Service {
             @Override
             public void onSkipToPrevious() { notifyControl("prev"); }
             @Override
-            public void onSeekTo(long pos) { notifyControl("seek", pos / 1000.0); }
+            public void onSeekTo(long pos) { positionMs = pos; notifyControl("seek", pos / 1000.0); updatePlaybackState(); saveWidgetState(); updateWidgets(); }
         });
         mediaSession.setActive(true);
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -120,12 +123,25 @@ public class PlaybackService extends android.app.Service {
             if (album == null) album = "";
             artworkUrl = intent.getStringExtra("artwork");
             if (artworkUrl == null) artworkUrl = "";
+            if (intent.hasExtra("duration")) {
+                durationMs = (long) (intent.getDoubleExtra("duration", 0.0) * 1000.0);
+            }
+            if (intent.hasExtra("position")) {
+                positionMs = (long) (intent.getDoubleExtra("position", 0.0) * 1000.0);
+            }
             if (ACTION_START.equals(action)) {
+                if (intent.hasExtra("playing")) {
+                    isPlaying = intent.getBooleanExtra("playing", true);
+                } else {
+                    isPlaying = true;
+                }
                 requestFocus();
                 if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
-                isPlaying = true;
                 setServiceRunning(true);
+            } else if (intent.hasExtra("playing")) {
+                isPlaying = intent.getBooleanExtra("playing", isPlaying);
             }
+            updateMediaMetadata();
             // Post notification (foreground) on main thread not strictly needed; do here.
             Notification n = buildNotification();
             try {
@@ -133,6 +149,7 @@ public class PlaybackService extends android.app.Service {
             } catch (Exception e) {
                 Log.w("ChaosBit", "startForeground failed: " + e.getMessage());
             }
+            updatePlaybackState();
             saveWidgetState();
             updateWidgets();
             // Load artwork async and refresh.
@@ -143,6 +160,7 @@ public class PlaybackService extends android.app.Service {
                     if (bmp != null) {
                         artworkBitmap = bmp;
                         saveArtworkBitmap(bmp);
+                        updateMediaMetadata();
                         try {
                             Notification n2 = buildNotification();
                             NotificationManagerCompat.from(this).notify(NOTIF_ID, n2);
@@ -203,13 +221,30 @@ public class PlaybackService extends android.app.Service {
         return b.build();
     }
 
-    private void updatePlaybackState(boolean playing) {
+    private void updateMediaMetadata() {
+        MediaMetadataCompat.Builder mb = new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album);
+        if (durationMs > 0) {
+            mb.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs);
+        }
+        if (artworkBitmap != null) {
+            mb.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artworkBitmap);
+        }
+        try {
+            mediaSession.setMetadata(mb.build());
+        } catch (Exception ignored) {}
+    }
+
+    private void updatePlaybackState() {
         long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
                 PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
                 PlaybackStateCompat.ACTION_SEEK_TO;
         PlaybackStateCompat state = new PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED, 0, 1.0f)
+                .setState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
+                        positionMs, isPlaying ? 1.0f : 0.0f)
                 .build();
         mediaSession.setPlaybackState(state);
         // Refresh notification to swap play/pause button.
@@ -218,6 +253,11 @@ public class PlaybackService extends android.app.Service {
         } catch (Exception ignored) {}
         saveWidgetState();
         updateWidgets();
+    }
+
+    private void updatePlaybackState(boolean playing) {
+        isPlaying = playing;
+        updatePlaybackState();
     }
 
     private void requestFocus() {

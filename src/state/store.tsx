@@ -1952,7 +1952,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       else if (e.action === "pause") engine.pause();
       else if (e.action === "next") next();
       else if (e.action === "prev") prev();
-      else if (e.action === "seek" && typeof e.position === "number") engine.seek(e.position);
+      else if (e.action === "seek" && typeof e.position === "number") {
+        engine.seek(e.position);
+        const tr = currentTrack;
+        if (tr) {
+          const snap = engine.getSnapshot();
+          void bgUpdate({
+            title: tr.title,
+            artist: tr.artist,
+            album: tr.album,
+            artworkUrl: tr.artwork,
+            playing: snap.playing,
+            position: e.position,
+            duration: tr.duration || snap.duration,
+          });
+        }
+      }
     });
     const offFocus = bgAddFocusListener((e) => {
       if (e.type === "loss") {
@@ -1993,20 +2008,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { if (typeof unsub === "function") (unsub as () => void)(); };
   }, []);
 
-  // Start/stop the native foreground service with actual playback state.
+  // Start/stop the native foreground service with the loaded track. A paused
+  // track still keeps the foreground service and notification alive.
   useEffect(() => {
-    if (enginePlaying && currentTrack) {
-      void bgRequestNotificationsPermission();
-      void bgStart({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album,
-        artworkUrl: currentTrack.artwork,
-      });
-    } else {
+    if (!currentTrack) {
       void bgStop();
+      return;
     }
-  }, [enginePlaying, currentTrack?.id]);
+    void bgRequestNotificationsPermission();
+    const snap = engine.getSnapshot();
+    void bgStart({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      artworkUrl: currentTrack.artwork,
+      playing: enginePlaying,
+      position: snap.time,
+      duration: currentTrack.duration || snap.duration,
+    });
+  }, [currentTrack?.id]);
 
   useEffect(() => {
     void (async () => {
@@ -2027,14 +2047,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (enginePlaying && currentTrack) {
-      void bgUpdate({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album,
-        artworkUrl: currentTrack.artwork,
-      });
-    }
+    if (!currentTrack) return;
+    const snap = engine.getSnapshot();
+    void bgUpdate({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      artworkUrl: currentTrack.artwork,
+      playing: enginePlaying,
+      position: snap.time,
+      duration: currentTrack.duration || snap.duration,
+    });
   }, [currentTrack?.id, enginePlaying]);
 
   useEffect(() => {
@@ -2261,6 +2284,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             void downloadTrack(tr, true, "auto");
           }
         }
+        if (tr) {
+          void bgUpdate({
+            title: tr.title,
+            artist: tr.artist,
+            album: tr.album,
+            artworkUrl: tr.artwork,
+            playing: snap.playing,
+            position: snap.time,
+            duration: tr.duration || snap.duration,
+          });
+        }
       } catch {
         /* ignore */
       }
@@ -2305,6 +2339,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       navigator.mediaSession.setActionHandler("seekto", (d) => {
         if (d.seekTime != null) {
           engine.seek(d.seekTime);
+          const tr = currentTrack;
+          if (tr) {
+            const snap = engine.getSnapshot();
+            void bgUpdate({
+              title: tr.title,
+              artist: tr.artist,
+              album: tr.album,
+              artworkUrl: tr.artwork,
+              playing: snap.playing,
+              position: d.seekTime,
+              duration: tr.duration || snap.duration,
+            });
+          }
         }
       });
       navigator.mediaSession.setActionHandler("seekbackward", (d) => engine.nudge(-(d.seekOffset ?? 10)));
@@ -2717,6 +2764,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       prev,
       seek: (s: number) => {
         engine.seek(s);
+        const tr = currentTrack;
+        if (tr) {
+          const snap = engine.getSnapshot();
+          void bgUpdate({
+            title: tr.title,
+            artist: tr.artist,
+            album: tr.album,
+            artworkUrl: tr.artwork,
+            playing: snap.playing,
+            position: s,
+            duration: tr.duration || snap.duration,
+          });
+        }
       },
       nudge: (d: number) => {
         engine.nudge(d);

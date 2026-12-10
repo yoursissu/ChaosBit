@@ -53,12 +53,20 @@ public class BackgroundAudioPlugin extends Plugin {
         String artist = call.getString("artist", "");
         String album = call.getString("album", "");
         String artworkUrl = call.getString("artworkUrl", "");
+        double duration = 0;
+        try { duration = call.getDouble("duration", 0.0); } catch (Exception ignored) {}
+        double position = 0;
+        try { position = call.getDouble("position", 0.0); } catch (Exception ignored) {}
+        boolean playing = call.getBoolean("playing", true);
         Intent i = new Intent(getContext(), PlaybackService.class);
         i.setAction(PlaybackService.ACTION_START);
         i.putExtra("title", title);
         i.putExtra("artist", artist);
         i.putExtra("album", album);
         i.putExtra("artwork", artworkUrl);
+        i.putExtra("duration", duration);
+        i.putExtra("position", position);
+        i.putExtra("playing", playing);
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             getContext().startForegroundService(i);
         } else {
@@ -90,12 +98,21 @@ public class BackgroundAudioPlugin extends Plugin {
         String artist = call.getString("artist", "");
         String album = call.getString("album", "");
         String artworkUrl = call.getString("artworkUrl", "");
+        double duration = 0;
+        try { duration = call.getDouble("duration", 0.0); } catch (Exception ignored) {}
+        double position = 0;
+        try { position = call.getDouble("position", 0.0); } catch (Exception ignored) {}
+        boolean hasPlaying = call.hasOption("playing");
+        boolean playing = call.getBoolean("playing", true);
         Intent i = new Intent(getContext(), PlaybackService.class);
         i.setAction(PlaybackService.ACTION_UPDATE);
         i.putExtra("title", title);
         i.putExtra("artist", artist);
         i.putExtra("album", album);
         i.putExtra("artwork", artworkUrl);
+        i.putExtra("duration", duration);
+        i.putExtra("position", position);
+        if (hasPlaying) i.putExtra("playing", playing);
         getContext().startService(i);
         call.resolve();
     }

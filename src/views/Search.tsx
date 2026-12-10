@@ -5,12 +5,14 @@ import { useGeoCountry } from "../lib/geo";
 import { languageName, profileFor } from "../lib/regionCatalog";
 import type { AlbumRef, ArtistRef, Track } from "../types";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { TrackList } from "../components/TrackList";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 
 const RECENT_KEY = "chaosbit:recent-searches";
 
 export function SearchView() {
+  const { t } = useI18n();
   const { view, playTracks, navigate } = useApp();
   const geo = useGeoCountry(true);
   const country = geo.detection?.country ?? null;
@@ -235,7 +237,7 @@ export function SearchView() {
       )}
 
       {!loading && term.trim().length >= 2 && !hasResults && !error && (
-        <div className="empty-state">No results for “{term}”. Try another spelling or a different artist.</div>
+        <div className="empty-state">{t("search.noResults")} “{term}” — {t("search.noResultsHint")}</div>
       )}
     </div>
   );

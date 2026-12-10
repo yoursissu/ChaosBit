@@ -248,6 +248,21 @@ export function AboutView() {
             </button>
           </div>
 
+          <button
+            className="about-row"
+            onClick={() => {
+              try { localStorage.removeItem("chaosbit:onboarded:v1"); } catch { /* ignore */ }
+              window.dispatchEvent(new Event("chaosbit:replay-onboarding"));
+            }}
+            type="button"
+          >
+            <div className="about-row-text">
+              <strong>{t("about.replayIntro")}</strong>
+              <em>{t("about.replayIntroHint")}</em>
+            </div>
+            <ChevronRight size={16} className="about-chev" />
+          </button>
+
           <button className="about-row" onClick={() => setSubPage("libs")} type="button">
             <div className="about-row-text">
               <strong>{t("about.thirdParty")}</strong>

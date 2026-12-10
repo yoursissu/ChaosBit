@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CloudDownload, Play, Trash2, HardDrive } from "lucide-react";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { TrackList } from "../components/TrackList";
 import { formatLongTime } from "../lib/utils";
 
@@ -12,7 +13,9 @@ function formatBytes(b: number): string {
 }
 
 export function DownloadsView() {
+  const { t } = useI18n();
   const { downloads, playTracks, removeDownload, toast, settings } = useApp();
+  const [showHelp, setShowHelp] = useState(false);
   const entries = Object.values(downloads).sort((a, b) => b.savedAt - a.savedAt);
   const tracks = entries.map((e) => ({ ...e.track, artwork: e.artworkUrl ?? e.track.artwork }));
   const totalBytes = entries.reduce((s, e) => s + (e.size || 0), 0);
@@ -71,11 +74,22 @@ export function DownloadsView() {
         </span>
       </div>
 
+      {entries.length === 0 && (
+        <div className="empty-state">
+          {t("downloads.empty")}
+          <div style={{ marginTop: 12 }}>
+            <button className="pill-btn accent" onClick={() => setShowHelp((v) => !v)}>
+              {t("downloads.how")}
+            </button>
+          </div>
+          {showHelp && <p style={{ marginTop: 8 }}>{t("downloads.help")}</p>}
+        </div>
+      )}
       <TrackList
         tracks={tracks}
         label="Offline"
         onRemove={(t) => void removeDownload(t.id)}
-        emptyMessage="Nothing saved offline. Open a track's “More” menu and choose Save offline."
+        emptyMessage=""
       />
 
       {entries.length > 0 && (

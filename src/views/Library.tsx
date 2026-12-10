@@ -3,6 +3,7 @@ import { Play, Plus, Heart, Clock, FolderOpen, ListMusic, Trash2, Sparkles, Shuf
 import { buildQueueShareText, shareText } from "../lib/queueShare";
 import type { Track } from "../types";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
 import { formatLongTime, shuffleArray } from "../lib/utils";
@@ -119,12 +120,32 @@ function MadeForYou() {
 }
 
 export function LibraryView() {
+  const { t } = useI18n();
   const { view, playlists, liked, history, localTracks, navigate, createPlaylist, importFiles, playTracks } = useApp();
   const [tab, setTab] = useState<"playlists" | "liked" | "recent" | "local">(
     view.query === "local" ? "local" : "playlists"
   );
   const [name, setName] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const emptyLibrary = !playlists.length && !liked.length && !history.length && !localTracks.length;
+  if (emptyLibrary) {
+    return (
+      <div className="view view-library">
+        <header className="view-head">
+          <h1>Your library</h1>
+        </header>
+        <div className="empty-state">
+          {t("library.empty")}
+          <div style={{ marginTop: 12 }}>
+            <button className="pill-btn accent" onClick={() => navigate({ type: "explore" })}>
+              {t("library.browseMusic")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`view view-library${tab === "local" ? " view-local" : ""}`}>
@@ -265,7 +286,8 @@ export function LibraryView() {
 }
 
 export function LikedView() {
-  const { liked, playTracks } = useApp();
+  const { t } = useI18n();
+  const { liked, playTracks, navigate } = useApp();
   const shufflePlay = () => playTracks(shuffleArray(liked), 0, "Liked Songs");
   return (
     <div className="view">
@@ -289,7 +311,18 @@ export function LikedView() {
           )}
         </div>
       </header>
-      <TrackList tracks={liked} label="Liked Songs" emptyMessage="Tap the heart on any track to collect it here." />
+      {liked.length === 0 ? (
+        <div className="empty-state">
+          {t("liked.empty")}
+          <div style={{ marginTop: 12 }}>
+            <button className="pill-btn accent" onClick={() => navigate({ type: "explore" })}>
+              {t("liked.discover")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <TrackList tracks={liked} label="Liked Songs" emptyMessage="Tap the heart on any track to collect it here." />
+      )}
     </div>
   );
 }

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Heart, Play, Pause, SkipBack, SkipForward, Volume2, GripVertical, Infinity as InfinityIcon, X, Trash2, Share2 } from "lucide-react";
 import { useApp, usePlayback } from "../state/store";
+import { useI18n } from "../i18n";
 import { formatTime } from "../lib/utils";
 import { buildQueueShareText, parseQueueShareText, shareText } from "../lib/queueShare";
 
 export function QueuePanel() {
+  const { t } = useI18n();
   const {
     queueOpen,
     setQueueOpen,
@@ -141,7 +143,7 @@ export function QueuePanel() {
         </div>
 
         <div className="queue-list" ref={listRef}>
-          {upcoming.length === 0 && <p className="side-hint">Nothing queued after this track.</p>}
+          {upcoming.length === 0 && <p className="side-hint">{t("queue.empty")}</p>}
           {upcoming.map(({ t, i }) => (
             <div
               key={`${t.id}-${i}`}

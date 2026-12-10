@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Search, UserRound } from "lucide-react";
 import { useApp } from "./state/store";
+import { Onboarding } from "./components/Onboarding";
 import { muteArtist } from "./lib/push";
 import { NotificationsProvider } from "./state/notifications";
 import { UpdateProvider } from "./state/update";
@@ -177,6 +178,14 @@ function TopBar() {
 
 export default function App() {
   const { view, toasts, importFiles, currentTrack } = useApp();
+  const [showOnboarding, setShowOnboarding] = useState(() => {
+    try { return localStorage.getItem("chaosbit:onboarded:v1") !== "1"; } catch { return true; }
+  });
+  useEffect(() => {
+    const handler = () => setShowOnboarding(true);
+    window.addEventListener("chaosbit:replay-onboarding", handler);
+    return () => window.removeEventListener("chaosbit:replay-onboarding", handler);
+  }, []);
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
     const handler = (event: MessageEvent) => {
@@ -262,6 +271,7 @@ export default function App() {
       <QueuePanel />
       <Equalizer />
       <UpdatePopup />
+      {showOnboarding && <Onboarding onComplete={() => setShowOnboarding(false)} />}
 
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (

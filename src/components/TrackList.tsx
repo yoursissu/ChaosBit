@@ -40,6 +40,8 @@ export function TrackList({
     isLiked,
     toggleLike,
     addToQueue,
+    addToRoomQueue,
+    room,
     playNext,
     playlists,
     addTrackToPlaylist,
@@ -145,6 +147,11 @@ export function TrackList({
                       <button onClick={() => { addToQueue(track); setMenu(null); }}>
                         <Plus size={15} /> Add to queue
                       </button>
+                      {room.mode !== "none" && (
+                        <button onClick={() => { addToRoomQueue(track); setMenu(null); }}>
+                          <Plus size={15} /> Add to room queue
+                        </button>
+                      )}
                       {offline ? (
                         <button onClick={() => { void removeDownload(track.id); setMenu(null); }}>
                           <Trash2 size={15} /> Remove download

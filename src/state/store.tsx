@@ -340,11 +340,13 @@ interface AppContextValue {
   signOutAccount: () => Promise<void>;
   /** Sign out, then reopen the Google account chooser. */
   switchGoogleAccount: () => Promise<void>;
-  room: { mode: "none" | "hosting" | "joined"; code: string; hostName: string; hostUserId: string; members: RoomMember[]; hostPlayback: RoomPlayback | null; outOfSync: boolean };
+  room: { mode: "none" | "hosting" | "joined"; code: string; hostName: string; hostUserId: string; members: RoomMember[]; hostPlayback: RoomPlayback | null; outOfSync: boolean; queue: Track[]; votes: Record<string, string[]> };
   createRoom: () => void;
   joinRoom: (code: string) => void;
   leaveRoom: () => void;
   resyncRoom: () => void;
+  addToRoomQueue: (track: Track) => void;
+  voteRoomTrack: (trackId: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -408,6 +410,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [playLog, setPlayLog] = useState<PlayEvent[]>(restored.playLog);
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => readOffsets());
   const [roomMode, setRoomMode] = useState<"none" | "hosting" | "joined">("none");
+  const roomVotesRef = useRef<Record<string, string[]>>({});
+  const [roomQueue, setRoomQueue] = useState<Track[]>([]);
+  const [roomVotes, setRoomVotes] = useState<Record<string, string[]>>({});
   const [roomCode, setRoomCode] = useState("");
   const [roomHostName, setRoomHostName] = useState("");
   const [roomHostUserId, setRoomHostUserId] = useState("");
@@ -508,6 +513,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRoomMembers(members);
     });
     ch.on("broadcast", { event: "playback" }, () => { /* host ignores own */ });
+    ch.on("broadcast", { event: "queue" }, (payload: any) => {
+      const msg = payload?.payload;
+      if (!msg) return;
+      if (Array.isArray(msg.tracks)) setRoomQueue(msg.tracks);
+      if (msg.votes) setRoomVotes(msg.votes);
+    });
+    ch.on("broadcast", { event: "queue_add" }, (payload: any) => {
+      const t = payload?.payload?.track;
+      if (!t) return;
+      setRoomQueue((q) => (q.some((x) => x.id === t.id) ? q : [...q, t]));
+    });
+    ch.on("broadcast", { event: "vote" }, (payload: any) => {
+      const { trackId, userId, on } = payload?.payload ?? {};
+      if (!trackId || !userId) return;
+      setRoomVotes((prev) => {
+        const cur = prev[trackId] ?? [];
+        const next = on ? (cur.includes(userId) ? cur : [...cur, userId]) : cur.filter((u) => u !== userId);
+        return { ...prev, [trackId]: next };
+      });
+    });
     ch.subscribe(async (status: string) => {
       if (status === "SUBSCRIBED") {
         await ch.track({ userId: getUserId(), name: getGuestName(), host: true });
@@ -566,6 +591,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // follow logic
       followHostPlayback(msg);
     });
+    ch.on("broadcast", { event: "queue" }, (payload: any) => {
+      const msg = payload?.payload;
+      if (!msg) return;
+      if (Array.isArray(msg.tracks)) setRoomQueue(msg.tracks);
+      if (msg.votes) setRoomVotes(msg.votes);
+    });
+    ch.on("broadcast", { event: "queue_add" }, (payload: any) => {
+      const t = payload?.payload?.track;
+      if (!t) return;
+      setRoomQueue((q) => (q.some((x) => x.id === t.id) ? q : [...q, t]));
+    });
+    ch.on("broadcast", { event: "vote" }, (payload: any) => {
+      const { trackId, userId, on } = payload?.payload ?? {};
+      if (!trackId || !userId) return;
+      setRoomVotes((prev) => {
+        const cur = prev[trackId] ?? [];
+        const next = on ? (cur.includes(userId) ? cur : [...cur, userId]) : cur.filter((u) => u !== userId);
+        return { ...prev, [trackId]: next };
+      });
+    });
     ch.on("presence", { event: "leave" }, (payload: any) => {
       const left = payload?.key;
       if (left && left === roomHostUserIdRef.current) {
@@ -609,7 +654,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRoomMembers([]);
     setRoomHostPlayback(null);
     setRoomOutOfSync(false);
+    setRoomQueue([]);
+    setRoomVotes({});
   }, []);
+
+  const addToRoomQueue = useCallback((track: Track) => {
+    if (!roomChannelRef.current) { return; }
+    const payloadTrack = { id: track.id, title: track.title, artist: track.artist, album: track.album, artwork: track.artwork, duration: track.duration, youtubeId: track.youtubeId };
+    if (roomIsHostRef.current) {
+      setQueue((q) => (q.some((t) => t.id === track.id) ? q : [...q, track]));
+    }
+    roomChannelRef.current.send({ type: "broadcast", event: "queue_add", payload: { track: payloadTrack } });
+    setRoomQueue((q) => (q.some((t) => t.id === track.id) ? q : [...q, track]));
+  }, []);
+
+  const voteRoomTrack = useCallback((trackId: string) => {
+    if (!roomChannelRef.current) return;
+    const userId = getUserId();
+    setRoomVotes((prev) => {
+      const cur = prev[trackId] ?? [];
+      const on = !cur.includes(userId);
+      const next = on ? (cur.includes(userId) ? cur : [...cur, userId]) : cur.filter((u) => u !== userId);
+      roomChannelRef.current?.send({ type: "broadcast", event: "vote", payload: { trackId, userId, on } });
+      return { ...prev, [trackId]: next };
+    });
+  }, []);
+
+  useEffect(() => { roomVotesRef.current = roomVotes; }, [roomVotes]);
+  useEffect(() => {
+    if (roomMode !== "hosting") return;
+    setRoomQueue(queue);
+  }, [roomMode, queue]);
+  useEffect(() => {
+    if (roomMode !== "hosting" || !roomChannelRef.current) return;
+    roomChannelRef.current.send({ type: "broadcast", event: "queue", payload: { tracks: roomQueue, votes: roomVotes } });
+  }, [roomMode, roomQueue, roomVotes]);
 
   const stateRef = useRef({ queue, index, settings, downloads, network });
   stateRef.current = { queue, index, settings, downloads, network };
@@ -1086,7 +1165,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     awardListeningIfNeeded(q[i], Date.now() - trackStartRef.current);
     const { settings: s } = stateRef.current;
     if (!q.length) return;
-    const ni = nextIndexFor(q, i, s.repeat);
+    let ni = -1;
+    if (roomIsHostRef.current) {
+      const votes = roomVotesRef.current;
+      const upcoming = q.map((t, idx) => ({ t, idx })).filter((x) => x.idx > i);
+      let best: { idx: number; votes: number } | null = null;
+      for (const u of upcoming) {
+        const v = (votes[u.t.id] ?? []).length;
+        if (v > 0 && (!best || v > best.votes)) best = { idx: u.idx, votes: v };
+      }
+      if (best) ni = best.idx;
+    }
+    if (ni === -1) ni = nextIndexFor(q, i, s.repeat);
     if (ni === -1) {
       engine.pause();
       try { localStorage.removeItem("chaosbit:session:v1"); } catch { /* ignore */ }
@@ -1149,7 +1239,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cur) void scrobbleTrack({ title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration }, trackStartRef.current);
       awardListeningIfNeeded(cur, 30000);
       const { settings: s } = stateRef.current;
-      const ni = nextIndexFor(q, i, s.repeat);
+      let ni = -1;
+      if (roomIsHostRef.current) {
+        const votes = roomVotesRef.current;
+        const upcoming = q.map((t, idx) => ({ t, idx })).filter((x) => x.idx > i);
+        let best: { idx: number; votes: number } | null = null;
+        for (const u of upcoming) {
+          const v = (votes[u.t.id] ?? []).length;
+          if (v > 0 && (!best || v > best.votes)) best = { idx: u.idx, votes: v };
+        }
+        if (best) ni = best.idx;
+      }
+      if (ni === -1) ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
         if (s.autoPlay) {
           void autoExtend().then((ok) => {
@@ -1185,7 +1286,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (cur) void scrobbleTrack({ title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration }, trackStartRef.current);
       awardListeningIfNeeded(cur, 30000);
-      const ni = nextIndexFor(q, i, s.repeat);
+      let ni = -1;
+      if (roomIsHostRef.current) {
+        const votes = roomVotesRef.current;
+        const upcoming = q.map((t, idx) => ({ t, idx })).filter((x) => x.idx > i);
+        let best: { idx: number; votes: number } | null = null;
+        for (const u of upcoming) {
+          const v = (votes[u.t.id] ?? []).length;
+          if (v > 0 && (!best || v > best.votes)) best = { idx: u.idx, votes: v };
+        }
+        if (best) ni = best.idx;
+      }
+      if (ni === -1) ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
         if (s.autoPlay) {
           void autoExtend().then((ok) => {
@@ -2636,11 +2748,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       importFiles,
       setSleepTimer,
       clearHistory,
-      room: { mode: roomMode, code: roomCode, hostName: roomHostName, hostUserId: roomHostUserId, members: roomMembers, hostPlayback: roomHostPlayback, outOfSync: roomOutOfSync },
+      room: { mode: roomMode, code: roomCode, hostName: roomHostName, hostUserId: roomHostUserId, members: roomMembers, hostPlayback: roomHostPlayback, outOfSync: roomOutOfSync, queue: roomQueue, votes: roomVotes },
       createRoom,
       joinRoom,
       leaveRoom,
       resyncRoom,
+      addToRoomQueue,
+      voteRoomTrack,
     }),
     [
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds, downloads, localTracks,
@@ -2652,7 +2766,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addTrackToPlaylist, removeTrackFromPlaylist, downloadTrack, removeDownload, importFiles,
       setSleepTimer, clearHistory,
       roomMode, roomCode, roomHostName, roomHostUserId, roomMembers, roomHostPlayback, roomOutOfSync,
-      createRoom, joinRoom, leaveRoom, resyncRoom,
+      createRoom, joinRoom, leaveRoom, resyncRoom, addToRoomQueue, voteRoomTrack,
     ]
   );
 

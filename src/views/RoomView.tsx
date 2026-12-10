@@ -13,6 +13,7 @@ import {
   Link2,
   AlertTriangle,
   WifiOff,
+  ThumbsUp,
 } from "lucide-react";
 
 /** Seconds as m:ss. */
@@ -34,6 +35,8 @@ export function RoomView() {
     joinRoom,
     leaveRoom,
     resyncRoom,
+    voteRoomTrack,
+    userId,
     network,
     currentTrack,
     toast,
@@ -213,6 +216,34 @@ export function RoomView() {
             <span className="rd-time">{clock(position)}</span>
           )}
         </div>
+
+        {room.queue?.length > 0 && (
+          <div className="rd-queue" style={{ marginTop: 12 }}>
+            <h3 style={{ fontSize: 13, margin: "8px 0 4px" }}>Room queue</h3>
+            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+              {room.queue.map((t) => {
+                const votes = room.votes?.[t.id] ?? [];
+                const voted = votes.includes(userId);
+                return (
+                  <li key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+                    <span style={{ flex: 1, fontSize: 13 }}>
+                      {t.title} <em style={{ opacity: 0.7 }}>· {t.artist}</em>
+                    </span>
+                    <button
+                      className={`icon-btn ${voted ? "liked" : ""}`}
+                      onClick={() => voteRoomTrack(t.id)}
+                      aria-label="Vote"
+                      title="Vote"
+                    >
+                      <ThumbsUp size={14} />
+                    </button>
+                    <span style={{ fontSize: 12, minWidth: 16, textAlign: "center" }}>{votes.length}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {room.outOfSync && (
           <div className="rd-alert" role="status">

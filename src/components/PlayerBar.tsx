@@ -40,6 +40,10 @@ export function PlayerBar() {
     miniPlayerHidden,
     setEqOpen,
     queue,
+    radioSeed,
+    stopRadio,
+    liked: likedTracks,
+    history,
     sleepEndsAt,
     setSleepTimer,
     palette,
@@ -167,6 +171,11 @@ export function PlayerBar() {
           {settings.eqEnabled && <span className="badge">EQ</span>}
           {snap.crossfading && <span className="badge live">crossfading…</span>}
           {settings.gapless && <span className="badge ghost">gapless</span>}
+          {radioSeed && (
+            <button className="badge radio-badge" onClick={stopRadio} aria-label="Stop radio">
+              Radio · {(likedTracks.length > 0 || history.length > 0) ? `from ${radioSeed.title}` : radioSeed.artist} ✕
+            </button>
+          )}
         </div>
       </div>
 

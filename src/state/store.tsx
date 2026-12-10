@@ -319,6 +319,12 @@ interface AppContextValue {
   clearUpcoming: () => void;
   /** Pull similar songs when the queue runs dry. */
   autoExtend: () => Promise<boolean>;
+  /** Start an endless Track Radio from one seed song. */
+  startRadio: (track: Track) => Promise<void>;
+  /** Stop Track Radio; the queue stays as it is. */
+  stopRadio: () => void;
+  /** The seed track of the active radio, or null when radio is off. */
+  radioSeed: Track | null;
   follows: string[];
   toggleFollow: (artistKey: string) => void;
   isFollowing: (artistKey: string) => boolean;
@@ -377,6 +383,83 @@ function nextIndexFor(queue: Track[], index: number, repeat: RepeatMode): number
   return repeat === "all" ? 0 : -1;
 }
 
+/**
+ * Candidate tracks for Track Radio, built only from the seed and the listener's
+ * own liked/history data. Returns catalog tracks; never repeats within itself.
+ */
+async function buildRadioCandidates(
+  seed: Track,
+  liked: Track[],
+  history: Track[],
+  hasTaste: boolean
+): Promise<Track[]> {
+  const out: Track[] = [];
+  const push = (t: Track) => {
+    if (!t || !t.id || out.some((x) => x.id === t.id)) return;
+    out.push(t);
+  };
+
+  // Same artist first.
+  try {
+    if (seed.artistId) {
+      const ts = await lookupTracks(seed.artistId, 25);
+      ts.forEach(push);
+    }
+    if (out.length < 5) {
+      const ts = await searchTracks(seed.artist, 25);
+      ts.forEach(push);
+    }
+  } catch {
+    /* ignore */
+  }
+
+  if (hasTaste) {
+    // Other artists the listener has liked or played.
+    const artists: Track[] = [];
+    const seenArtists = new Set<string>([seed.artist.toLowerCase()]);
+    for (const t of [...history.slice(0, 12), ...liked]) {
+      const key = t.artist.toLowerCase();
+      if (!key || seenArtists.has(key)) continue;
+      seenArtists.add(key);
+      artists.push(t);
+      if (artists.length >= 4) break;
+    }
+    for (const t of artists) {
+      try {
+        let ts: Track[] = [];
+        if (t.artistId) ts = await lookupTracks(t.artistId, 12).catch(() => [] as Track[]);
+        if (ts.length < 3) {
+          const more = await searchTracks(t.artist, 12).catch(() => [] as Track[]);
+          ts = [...ts, ...more];
+        }
+        ts.forEach(push);
+      } catch {
+        /* skip */
+      }
+    }
+
+    // Same genre when the data has one.
+    if (seed.genre) {
+      try {
+        const ts = await searchTracks(seed.genre, 25).catch(() => [] as Track[]);
+        ts.forEach(push);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // Listener's own liked tracks that match the seed's artist or genre.
+    for (const t of liked) {
+      const sameArtist = t.artist.toLowerCase() === seed.artist.toLowerCase();
+      const sameGenre = !!seed.genre && t.genre === seed.genre;
+      if (sameArtist || sameGenre) push(t);
+    }
+  }
+
+  // Never include the seed itself as a "related" pick; it is added separately.
+  return out.filter((t) => t.id !== seed.id);
+}
+
 export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error("useApp must be used within AppProvider");
@@ -408,6 +491,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [remoteSession, setRemoteSession] = useState<SessionState | null>(null);
   const [queue, setQueue] = useState<Track[]>(restoredSession?.queue ?? []);
   const [index, setIndex] = useState(restoredSession?.index ?? 0);
+  const [radioSeed, setRadioSeed] = useState<Track | null>(null);
+  const radioSeedRef = useRef<Track | null>(null);
+  const radioPlayedRef = useRef<Set<string>>(new Set());
   const [contextLabel, setContextLabel] = useState("");
   const [navStack, setNavStack] = useState<ViewState[]>([{ type: "home" }]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -1143,6 +1229,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const playTracks = useCallback(
     (tracks: Track[], startIndex = 0, label = "") => {
       if (!tracks.length) return;
+      // Playing a different queue ends Track Radio.
+      if (radioSeedRef.current) {
+        radioSeedRef.current = null;
+        radioPlayedRef.current = new Set();
+        setRadioSeed(null);
+      }
       unshuffled.current = null;
       const mapped = tracks.map(withOffline);
       const i = Math.min(Math.max(0, startIndex), mapped.length - 1);
@@ -1250,9 +1342,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * keep the queue going. Returns false when the catalog had nothing new.
    */
   const autoExtend = useCallback(async (): Promise<boolean> => {
-    const { queue: q, index: i } = stateRef.current;
-    const seed = q[i] ?? q[q.length - 1];
+    const { queue: q } = stateRef.current;
+    const radioActive = !!radioSeedRef.current;
+    const seed = radioActive && radioSeedRef.current ? radioSeedRef.current : (q[stateRef.current.index] ?? q[q.length - 1]);
     if (!seed) return false;
+
+    // Track Radio branch: related music, no repeats in this session.
+    if (radioActive && radioSeedRef.current) {
+      const played = radioPlayedRef.current;
+      const seen = new Set<string>([...q.map((t) => t.id), ...played]);
+      const hasTaste = liked.length > 0 || history.length > 0;
+      let candidates: Track[] = [];
+      try {
+        candidates = await buildRadioCandidates(radioSeedRef.current, liked, history, hasTaste);
+      } catch {
+        return false;
+      }
+      const fresh: Track[] = [];
+      for (const t of candidates) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        fresh.push(t);
+        if (fresh.length >= 10) break;
+      }
+      if (!fresh.length) {
+        // Nothing new: stop radio, say so once.
+        radioSeedRef.current = null;
+        radioPlayedRef.current = new Set();
+        setRadioSeed(null);
+        toast("No more related tracks found");
+        return false;
+      }
+      const mapped = fresh.map(withOffline);
+      for (const t of mapped) played.add(t.id);
+      radioPlayedRef.current = new Set(played);
+      startAt([...q, ...mapped], q.length);
+      return true;
+    }
+
+    // Existing AutoPlay behaviour (unchanged).
     const seen = new Set(q.map((t) => t.id));
     let candidates: Track[] = [];
     try {
@@ -1275,7 +1403,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
     startAt([...q, ...fresh], q.length);
     toast(`AutoPlay added ${fresh.length} similar track${fresh.length === 1 ? "" : "s"}`);
     return true;
-  }, [startAt, toast]);
+  }, [startAt, toast, liked, history, withOffline]);
+
+  const startRadio = useCallback(async (track: Track) => {
+    const seed = withOffline(track);
+    const hasTaste = liked.length > 0 || history.length > 0;
+    const played = new Set<string>([seed.id]);
+    // Build related candidates; seed artist first, then taste, then genre.
+    let candidates: Track[] = [];
+    try {
+      candidates = await buildRadioCandidates(seed, liked, history, hasTaste);
+    } catch {
+      candidates = [];
+    }
+    const related: Track[] = [];
+    const seen = new Set<string>(played);
+    for (const t of candidates) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      related.push(t);
+      if (related.length >= 10) break;
+    }
+    for (const t of related) played.add(t.id);
+    const queueTracks = [seed, ...related.map(withOffline)];
+
+    radioSeedRef.current = seed;
+    radioPlayedRef.current = played;
+    setRadioSeed(seed);
+
+    // Play the radio queue.
+    setQueue(queueTracks);
+    setIndex(0);
+    setContextLabel(hasTaste ? `Radio · from ${seed.title}` : `Radio · ${seed.artist}`);
+    recordPlay(queueTracks[0]);
+    void playResolved(queueTracks[0]);
+    preResolveNext();
+    trackStartRef.current = Date.now();
+    currentPlayAwardedRef.current = false;
+    void scrobbleNowPlaying({ title: queueTracks[0].title, artist: queueTracks[0].artist, album: queueTracks[0].album, duration: queueTracks[0].duration });
+    armFrom(queueTracks, 0, stateRef.current.settings.repeat);
+    setMiniPlayerHidden(false);
+  }, [liked, history, withOffline, recordPlay, playResolved, preResolveNext, armFrom]);
+
+  const stopRadio = useCallback(() => {
+    radioSeedRef.current = null;
+    radioPlayedRef.current = new Set();
+    setRadioSeed(null);
+  }, []);
 
   useEffect(() => {
     engine.onAdvance = () => {
@@ -1297,7 +1471,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (ni === -1) ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
-        if (s.autoPlay) {
+        if (s.autoPlay || radioSeedRef.current) {
           void autoExtend().then((ok) => {
             if (!ok) {
               engine.pause();
@@ -1344,7 +1518,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (ni === -1) ni = nextIndexFor(q, i, s.repeat);
       if (ni === -1) {
-        if (s.autoPlay) {
+        if (s.autoPlay || radioSeedRef.current) {
           void autoExtend().then((ok) => {
             if (!ok) {
               engine.pause();
@@ -2944,6 +3118,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearQueue,
       clearUpcoming,
       autoExtend,
+      startRadio,
+      stopRadio,
+      radioSeed,
       follows,
       toggleFollow,
       isFollowing,
@@ -2979,6 +3156,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
       nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode, backupToCloud, restoreFromCloud, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
+      startRadio, stopRadio, radioSeed,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,
       updateSettings, toggleLike, isLiked, createPlaylist, deletePlaylist, renamePlaylist,
       addTrackToPlaylist, removeTrackFromPlaylist, downloadTrack, removeDownload, importFiles,

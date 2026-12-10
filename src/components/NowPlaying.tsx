@@ -56,6 +56,13 @@ export function NowPlaying() {
     navigate,
     playNext,
     addToQueue,
+    startRadio,
+    stopRadio,
+    radioSeed,
+    queue,
+    createPlaylist,
+    liked: likedTracks,
+    history,
     downloads,
     downloadTrack,
     removeDownload,
@@ -186,6 +193,11 @@ export function NowPlaying() {
       <button className="np-handle" onClick={close} aria-label="Close now playing" />
 
       <div className="np-source">Playing from {contextLabel || "ChaosBit"}</div>
+      {radioSeed && (
+        <button className="np-radio-indicator" onClick={stopRadio} aria-label="Stop radio">
+          Radio · {(likedTracks.length > 0 || history.length > 0) ? `from ${radioSeed.title}` : radioSeed.artist}
+        </button>
+      )}
 
       <div className="np-art-wrap">
         <div className="np-art">
@@ -410,6 +422,23 @@ export function NowPlaying() {
                 <span className="np-more-icon"><ListMusic size={18} /></span>
                 <span className="np-more-text"><span>Add to queue</span></span>
               </button>
+              <button className="np-more-row" onClick={() => { void startRadio(currentTrack); setShowMore(false); }}>
+                <span className="np-more-icon"><Radio size={18} /></span>
+                <span className="np-more-text"><span>Start radio</span></span>
+              </button>
+              {radioSeed && (
+                <button
+                  className="np-more-row"
+                  onClick={() => {
+                    createPlaylist(`Radio · ${radioSeed.title}`, [...queue]);
+                    toast("Saved radio as playlist");
+                    setShowMore(false);
+                  }}
+                >
+                  <span className="np-more-icon"><Plus size={18} /></span>
+                  <span className="np-more-text"><span>Save radio as playlist</span></span>
+                </button>
+              )}
               <button
                 className="np-more-row"
                 onClick={() => { void (offline ? removeDownload(currentTrack.id) : downloadTrack(currentTrack)); setShowMore(false); }}

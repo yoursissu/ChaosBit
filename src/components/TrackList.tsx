@@ -10,6 +10,7 @@ import {
   Plus,
   Check,
   CloudDownload,
+  Radio,
 } from "lucide-react";
 import type { Track } from "../types";
 import { useApp, usePlayback } from "../state/store";
@@ -43,6 +44,7 @@ export function TrackList({
     addToRoomQueue,
     room,
     playNext,
+    startRadio,
     playlists,
     addTrackToPlaylist,
     createPlaylist,
@@ -146,6 +148,9 @@ export function TrackList({
                       </button>
                       <button onClick={() => { addToQueue(track); setMenu(null); }}>
                         <Plus size={15} /> Add to queue
+                      </button>
+                      <button onClick={() => { void startRadio(track); setMenu(null); }}>
+                        <Radio size={15} /> Start radio
                       </button>
                       {room.mode !== "none" && (
                         <button onClick={() => { addToRoomQueue(track); setMenu(null); }}>

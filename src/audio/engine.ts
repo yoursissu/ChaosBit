@@ -401,6 +401,11 @@ class AudioEngine {
     return el;
   }
 
+  /** Create the hidden YouTube player early so the first YouTube play starts faster. */
+  warmYouTube() {
+    void this.ensureYtPlayer().catch(() => undefined);
+  }
+
   prime() {
     try {
       const ctx = this.ensureContext();

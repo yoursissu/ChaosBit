@@ -611,6 +611,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const network = useNetwork();
 
+  // Warm the hidden YouTube player during idle time so the first song does
+  // not wait for the IFrame API script to load.
+  useEffect(() => {
+    const id = window.setTimeout(() => engine.warmYouTube(), 1200);
+    return () => window.clearTimeout(id);
+  }, []);
+
   const followHostPlayback = useCallback(async (msg: RoomPlayback) => {
     if (roomIsHostRef.current) return;
     const ct = currentTrack;
@@ -1033,6 +1040,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     preResolveTargetRef.current = nxt.id;
     const gen = ++preResolveGenRef.current;
     const targetId = nxt.id;
+    // Fetch the next YouTube id early. Then the next song starts the embed
+    // without a search delay.
+    if (youTubeConfigured() && !nxt.youtubeId) {
+      void searchYouTube(`${nxt.title} ${nxt.artist}`, 1)
+        .then((res) => {
+          const id = res[0]?.id;
+          if (!id) return;
+          const { queue: q2, index: i2, settings: s2 } = stateRef.current;
+          const stillNext =
+            i2 + 1 < q2.length ? q2[i2 + 1] : s2.repeat === "all" && q2.length ? q2[0] : null;
+          if (!stillNext || stillNext.id !== targetId) return;
+          setQueue((qq) => qq.map((t) => (t.id === targetId ? { ...t, youtubeId: id } : t)));
+        })
+        .catch(() => undefined);
+    }
     void resolveTrackStream(nxt, false, tierRef.current)
       .then((stream) => {
         if (gen !== preResolveGenRef.current) return;
@@ -1107,6 +1129,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setQueue((q) => q.map((t) => (t.id === track.id ? { ...t, artwork: cached.artworkUrl ?? t.artwork } : t)));
         preResolveNext();
         return;
+      }
+
+      suppressToastRef.current = true;
+
+      // Fast path: YouTube embed. The player is warmed at startup, so a known
+      // video id starts at once and does not wait for the slow Piped race.
+      const startYouTube = async (videoId: string): Promise<boolean> => {
+        backendRef.current = "youtube";
+        streamMetaRef.current = null;
+        await engine.play({ ...track, youtubeId: videoId });
+        return confirmPlaying(12000);
+      };
+
+      if (!force && !track.streamUrl) {
+        let videoId = track.youtubeId ?? null;
+        if (!videoId && youTubeConfigured()) {
+          setPlayback({ state: "loading", message: "Starting YouTube…", trackId: track.id });
+          try {
+            const res = await searchYouTube(`${track.title} ${track.artist}`, 1);
+            videoId = res[0]?.id ?? null;
+          } catch {
+            videoId = null;
+          }
+        }
+        if (videoId) {
+          try {
+            if (await startYouTube(videoId)) {
+              if (attemptRef.current !== myAttempt) return;
+              setPlayback({ state: "playing", message: null, trackId: track.id });
+              setQueue((q) => q.map((t) => (t.id === track.id ? { ...t, youtubeId: videoId! } : t)));
+              preResolveNext();
+              return;
+            }
+          } catch {
+            /* fall through to Piped */
+          }
+        }
       }
 
       suppressToastRef.current = true;

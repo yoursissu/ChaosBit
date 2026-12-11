@@ -615,7 +615,12 @@ async function searchPiped(instance: string, track: Track, diag: ResolveDiagnost
       })
       .sort((a, b) => b.score - a.score);
 
-    for (const { item } of scored) {
+    for (const { item, score } of scored) {
+      // Reject weak matches so a different song never plays.
+      if (score < 2) continue;
+      if (track.duration && item.duration && Math.abs(item.duration - track.duration) > Math.max(30, track.duration * 0.2)) {
+        continue;
+      }
       const match = VIDEO_ID.exec(item.url ?? "");
       if (match) {
         diag.attempts.push({ stage: "search", instance, status, ok: true, at: Date.now() });
@@ -672,7 +677,11 @@ async function searchInvidious(instance: string, track: Track, diag: ResolveDiag
       })
       .sort((a: any, b: any) => b.score - a.score);
 
-    for (const { item } of scored) {
+    for (const { item, score } of scored) {
+      if (score < 2) continue;
+      if (track.duration && item.lengthSeconds && Math.abs(item.lengthSeconds - track.duration) > Math.max(30, track.duration * 0.2)) {
+        continue;
+      }
       if (item.videoId) {
         diag.attempts.push({ stage: "invidious-search", instance, status, ok: true, at: Date.now() });
         return String(item.videoId);
@@ -1028,7 +1037,7 @@ async function resolveTrackStreamInner(track: Track, force: boolean, quality?: Q
     const instances = [...new Set(baseInstances.map(normalizeUrl).filter(Boolean))];
 
     // Search stage.
-    let videoId: string | null = force ? null : cachedVideoId(track);
+    let videoId: string | null = force ? null : (track.youtubeId || cachedVideoId(track));
     let searchInstance: string | null = null;
     if (!videoId) {
       const sortedSearch = sortInstances(instances, "search");

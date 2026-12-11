@@ -244,6 +244,7 @@ export function SettingsView() {
           checked={settings.skipSilence}
           onChange={(v) => updateSettings({ skipSilence: v })}
         />
+        <BackgroundPlaybackRow />
         <label className="setting-row slider-row">
           <span className="setting-text">
             <strong>Playback speed</strong>
@@ -1170,6 +1171,41 @@ export function SettingsView() {
         </div>
       )}
       {pipelineOpen && <AudioPipeline onClose={() => setPipelineOpen(false)} />}
+    </div>
+  );
+}
+
+/** Android background playback status, with the permission action that fixes it. */
+function BackgroundPlaybackRow() {
+  const { bgPermission, requestBackgroundPermission, openBackgroundSettings } = useApp();
+  // Browsers allow background audio without a permission, so nothing to show.
+  if (bgPermission === "unsupported") return null;
+  const granted = bgPermission === "granted";
+  return (
+    <div className="setting-row">
+      <span className="setting-text">
+        <strong>Background playback</strong>
+        <em>
+          {granted
+            ? "On — music keeps playing with the screen off, with controls in the notification."
+            : bgPermission === "denied"
+              ? "Notifications are off. Android may stop the song when you leave the app."
+              : "Allow notifications so Android keeps the song playing when you leave the app."}
+        </em>
+      </span>
+      <div className="row-actions">
+        {!granted && (
+          <button
+            className="pill-btn accent"
+            onClick={() => {
+              void (bgPermission === "denied" ? openBackgroundSettings() : requestBackgroundPermission());
+            }}
+          >
+            {bgPermission === "denied" ? "Open settings" : "Allow"}
+          </button>
+        )}
+        {granted && <span style={{ fontSize: 12, opacity: 0.65 }}>Allowed</span>}
+      </div>
     </div>
   );
 }

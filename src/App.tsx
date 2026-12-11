@@ -33,6 +33,7 @@ import { RoomView } from "./views/RoomView";
 import { AboutView } from "./views/AboutView";
 import { NotificationsView } from "./views/NotificationsView";
 import { UpdatePopup } from "./components/UpdatePopup";
+import { BackgroundPrompt } from "./components/BackgroundPrompt";
 
 const TITLES: Record<string, string> = {
   home: "Listen Now",
@@ -278,6 +279,7 @@ export default function App() {
       <QueuePanel />
       <Equalizer />
       <UpdatePopup />
+      <BackgroundPrompt />
       {showOnboarding && <Onboarding onComplete={() => setShowOnboarding(false)} />}
 
       <div className="toasts" role="status" aria-live="polite">

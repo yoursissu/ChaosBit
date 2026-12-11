@@ -4,6 +4,7 @@ import { useApp } from "../state/store";
 import { useI18n } from "../i18n";
 import { searchTracks } from "../lib/api";
 import { signInWithGoogle } from "../lib/auth";
+import { bgIsNative, bgRequestNotificationsPermission } from "../lib/backgroundAudio";
 
 interface Props {
   onComplete: () => void;
@@ -29,6 +30,13 @@ export function Onboarding({ onComplete }: Props) {
     if (notifAsked) return;
     try { localStorage.setItem("chaosbit:onboarding:notif-asked", "1"); } catch { /* ignore */ }
     setNotifAsked(true);
+    // On Android the system permission is the one that keeps playback alive,
+    // so ask for it instead of the browser Notification API (which the WebView
+    // does not map to an app permission).
+    if (bgIsNative()) {
+      await bgRequestNotificationsPermission();
+      return;
+    }
     if ("Notification" in window && Notification.permission === "default") {
       try { await Notification.requestPermission(); } catch { /* ignore */ }
     }

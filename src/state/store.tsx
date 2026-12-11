@@ -31,7 +31,18 @@ import { fetchLyrics } from "../lib/lyrics";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
 import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
-import { bgStart, bgStop, bgUpdate, bgRequestNotificationsPermission, bgAddControlListener, bgAddFocusListener } from "../lib/backgroundAudio";
+import {
+  bgStart,
+  bgStop,
+  bgUpdate,
+  bgCheckNotificationsPermission,
+  bgRequestNotificationsPermission,
+  bgOpenNotificationSettings,
+  bgIsNative,
+  bgAddControlListener,
+  bgAddFocusListener,
+  type BgPermission,
+} from "../lib/backgroundAudio";
 import { supabase, genRoomCode, channelName } from "../lib/room";
 import { subscribePlaylist, broadcastPlaylist, isCollabConfigured } from "../lib/collab";
 import type { RoomMember, RoomPlayback } from "../lib/room";
@@ -301,6 +312,16 @@ interface AppContextValue {
   sleepEndsAt: number | null;
   sleepMode: "minutes" | "track";
   toasts: Toast[];
+  /** Android notification permission state for background playback. */
+  bgPermission: BgPermission;
+  /** True while the first-play permission dialog is open. */
+  bgAskOpen: boolean;
+  /** Ask Android for the notification permission; true when allowed. */
+  requestBackgroundPermission: () => Promise<boolean>;
+  /** Close the dialog without allowing, and do not ask again. */
+  dismissBackgroundPermission: () => void;
+  /** Open the app's Android notification settings. */
+  openBackgroundSettings: () => Promise<void>;
   navigate: (view: ViewState) => void;
   goBack: () => void;
   setQueueOpen: (open: boolean) => void;
@@ -527,6 +548,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [miniPlayerHidden, setMiniPlayerHidden] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
+  const [bgPermission, setBgPermission] = useState<BgPermission>("unsupported");
+  const [bgAskOpen, setBgAskOpen] = useState(false);
+  const bgAskedRef = useRef(false);
   const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(() => readSleep().endsAt);
   const [sleepAfterTrack, setSleepAfterTrack] = useState(() => readSleep().afterTrack);
   const [sleepMode, setSleepMode] = useState<"minutes" | "track">("minutes");
@@ -2592,6 +2616,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { if (typeof unsub === "function") (unsub as () => void)(); };
   }, []);
 
+  // Read the Android notification permission once. Background playback needs
+  // it to keep the song and its controls alive when the screen is off.
+  useEffect(() => {
+    void (async () => {
+      if (!bgIsNative()) return;
+      try {
+        if (localStorage.getItem("chaosbit:bg-permission-asked") === "1") bgAskedRef.current = true;
+      } catch { /* ignore */ }
+      setBgPermission(await bgCheckNotificationsPermission());
+    })();
+  }, []);
+
+  const requestBackgroundPermission = useCallback(async () => {
+    const ok = await bgRequestNotificationsPermission();
+    const state = await bgCheckNotificationsPermission();
+    setBgPermission(ok || state === "granted" ? "granted" : "denied");
+    setBgAskOpen(false);
+    bgAskedRef.current = true;
+    try { localStorage.setItem("chaosbit:bg-permission-asked", "1"); } catch { /* ignore */ }
+    // Post the playback notification again now that Android may show it.
+    const t = stateRef.current.queue[stateRef.current.index];
+    if (ok && t) {
+      const snap = engine.getSnapshot();
+      void bgStart({
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        artworkUrl: t.artwork,
+        playing: snap.playing,
+        position: snap.time,
+        duration: t.duration || snap.duration,
+      });
+    }
+    return ok;
+  }, []);
+
+  const dismissBackgroundPermission = useCallback(() => {
+    setBgAskOpen(false);
+    bgAskedRef.current = true;
+    try { localStorage.setItem("chaosbit:bg-permission-asked", "1"); } catch { /* ignore */ }
+  }, []);
+
+  const openBackgroundSettings = useCallback(async () => {
+    await bgOpenNotificationSettings();
+    setBgPermission(await bgCheckNotificationsPermission());
+  }, []);
+
+  // Ask on the first song only: that is when background playback starts to
+  // matter, and a modal on a cold start would get in the way of browsing.
+  useEffect(() => {
+    if (!currentTrack) return;
+    if (bgPermission !== "prompt" || bgAskedRef.current) return;
+    setBgAskOpen(true);
+  }, [currentTrack?.id, bgPermission]);
+
   // Start/stop the native foreground service with the loaded track. A paused
   // track still keeps the foreground service and notification alive.
   useEffect(() => {
@@ -2599,7 +2678,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void bgStop();
       return;
     }
-    void bgRequestNotificationsPermission();
     const snap = engine.getSnapshot();
     void bgStart({
       title: currentTrack.title,
@@ -3522,6 +3600,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sleepEndsAt,
       sleepMode,
       toasts,
+      bgPermission,
+      bgAskOpen,
+      requestBackgroundPermission,
+      dismissBackgroundPermission,
+      openBackgroundSettings,
       cloud: { configured: cloudConfigured, syncCode, lastSync, busy: cloudBusy, error: cloudError },
       backupToCloud,
       restoreFromCloud,
@@ -3626,7 +3709,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       liked, likedIds, playlists, history, playCounts, artistPlays, listenedSeconds,       downloads, downloadQueue, pauseDownload, resumeDownload, cancelDownload, retryDownload, localTracks,
 
       settings, palette, network, audioTier, queue, index, currentTrack, contextLabel, view, navStack.length, queueOpen,
-      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, cloudBusy, cloudError, lastSync, syncCode,       backupToCloud, restoreFromCloud, exportLibraryFile, replaceLibrary, mergeLibrary, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
+      nowPlayingOpen, eqOpen, sleepEndsAt, sleepMode, toasts, bgPermission, bgAskOpen, requestBackgroundPermission, dismissBackgroundPermission, openBackgroundSettings, cloudBusy, cloudError, lastSync, syncCode,       backupToCloud, restoreFromCloud, exportLibraryFile, replaceLibrary, mergeLibrary, linkSyncCode, syncNow,       account, userId, displayName, guestName, setDisplayName, xp, signInWithGoogle, signOutAccount, switchGoogleAccount, navigate, goBack, toast, playTracks, importSharedQueue, playback, retryPlayback,
       playTrackNow, toggle, next, prev, addToQueue, playNext, removeFromQueue, clearQueue, clearUpcoming, autoExtend,
       startRadio, stopRadio, radioSeed,
       follows, toggleFollow, isFollowing, playLog, lyricsOffsetFor, setLyricsOffset, reorderQueue, moveInQueue,

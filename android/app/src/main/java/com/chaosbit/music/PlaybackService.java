@@ -52,7 +52,7 @@ public class PlaybackService extends android.app.Service {
     public static final String ACTION_NEXT = "com.chaosbit.music.action.NEXT";
     public static final String ACTION_PREV = "com.chaosbit.music.action.PREV";
 
-    private static final String CHANNEL_ID = "chaosbit_playback";
+    public static final String CHANNEL_ID = "chaosbit_playback";
     private static final int NOTIF_ID = 1001;
 
     private PowerManager.WakeLock wakeLock;

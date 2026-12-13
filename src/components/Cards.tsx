@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { Play, Pause, ChevronLeft, ChevronRight } from "lucide-react";
 import type { Track } from "../types";
 import { useApp, usePlayback } from "../state/store";
+import { trackCredits } from "../lib/artists";
 
 export function Section({
   title,
@@ -72,9 +73,16 @@ export function TrackCard({ track, tracks, index, rank }: { track: Track; tracks
         <button className="card-title" onClick={() => (active ? toggle() : playTracks(tracks, index, `${track.artist} mix`))}>
           {track.title}
         </button>
-        <button className="card-sub" onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist })}>
-          {track.artist}
-        </button>
+        <span className="card-sub artist-credit">
+          {trackCredits(track).map((artist, ai) => (
+            <span key={artist.name}>
+              {ai > 0 && ", "}
+              <button onClick={() => navigate({ type: "artist", title: artist.name, query: artist.name, id: artist.id })}>
+                {artist.name}
+              </button>
+            </span>
+          ))}
+        </span>
       </div>
     </div>
   );
@@ -106,12 +114,16 @@ export function MiniTrackCard({
         <button className="jb-title" onClick={play} title={track.title}>
           {track.title}
         </button>
-        <button
-          className="jb-artist"
-          onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist })}
-        >
-          {track.artist}
-        </button>
+        <span className="jb-artist artist-credit">
+          {trackCredits(track).map((artist, ai) => (
+            <span key={artist.name}>
+              {ai > 0 && ", "}
+              <button onClick={() => navigate({ type: "artist", title: artist.name, query: artist.name, id: artist.id })}>
+                {artist.name}
+              </button>
+            </span>
+          ))}
+        </span>
       </div>
       <button className="jb-play" onClick={play} aria-label={playing ? `Pause ${track.title}` : `Resume ${track.title}`}>
         {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}

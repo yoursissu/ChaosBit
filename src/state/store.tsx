@@ -28,6 +28,7 @@ import { deleteDownload, listDownloads } from "../lib/db";
 import { DownloadManager, type DownloadQueueItem } from "../lib/downloadManager";
 import { useNetwork, type NetworkState } from "../lib/network";
 import { lookupTrack, lookupTracks, searchTracks, setArtworkSize } from "../lib/api";
+import { artistKey as canonArtistKey, splitArtists } from "../lib/artists";
 import { fetchLyrics } from "../lib/lyrics";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
@@ -143,7 +144,9 @@ function readFollows(): string[] {
   try {
     const raw = localStorage.getItem(FOLLOWS_KEY);
     const list = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+    return Array.isArray(list)
+      ? Array.from(new Set(list.filter((x): x is string => typeof x === "string").map(canonArtistKey).filter(Boolean)))
+      : [];
   } catch {
     return [];
   }
@@ -194,7 +197,9 @@ function readPersisted(): Persisted {
       artistPlays: parsed.artistPlays ?? {},
       listenedSeconds: parsed.listenedSeconds ?? 0,
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
-      follows: Array.isArray(parsed.follows) ? parsed.follows : readFollows(),
+      follows: Array.from(
+        new Set((Array.isArray(parsed.follows) ? parsed.follows : readFollows()).map(canonArtistKey).filter(Boolean)),
+      ),
       playLog: Array.isArray(parsed.playLog) ? parsed.playLog : [],
     };
   } catch {
@@ -978,7 +983,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const recordPlay = useCallback((track: Track | undefined) => {
     if (!track) return;
     setPlayCounts((p) => ({ ...p, [track.id]: (p[track.id] ?? 0) + 1 }));
-    setArtistPlays((p) => ({ ...p, [track.artist]: (p[track.artist] ?? 0) + 1 }));
+    setArtistPlays((p) => {
+      // Count each artist of a song on their own page.
+      const next = { ...p };
+      for (const name of splitArtists(track.artist)) next[name] = (next[name] ?? 0) + 1;
+      return next;
+    });
     setHistory((h) => [track, ...h.filter((t) => t.id !== track.id)].slice(0, 60));
     setPlayLog((log) =>
       [{ id: track.id, at: Date.now(), title: track.title, artist: track.artist, duration: track.duration || 0 }, ...log].slice(
@@ -1749,11 +1759,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [toast]);
 
   const toggleFollow = useCallback((artistKey: string) => {
-    if (!artistKey) return;
-    setFollows((list) => (list.includes(artistKey) ? list.filter((x) => x !== artistKey) : [...list, artistKey]));
+    const key = canonArtistKey(artistKey);
+    if (!key) return;
+    setFollows((list) => (list.includes(key) ? list.filter((x) => x !== key) : [...list, key]));
   }, []);
 
-  const isFollowing = useCallback((artistKey: string) => follows.includes(artistKey), [follows]);
+  const isFollowing = useCallback((artistKey: string) => follows.includes(canonArtistKey(artistKey)), [follows]);
 
   const setLyricsOffset = useCallback((trackId: string, seconds: number) => {
     const clamped = Math.max(-5, Math.min(5, Math.round(seconds * 2) / 2));

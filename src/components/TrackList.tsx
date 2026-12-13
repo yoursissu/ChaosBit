@@ -15,6 +15,7 @@ import {
 import type { Track } from "../types";
 import { useApp, usePlayback } from "../state/store";
 import { formatTime } from "../lib/utils";
+import { trackCredits } from "../lib/artists";
 
 interface Props {
   tracks: Track[];
@@ -106,7 +107,20 @@ export function TrackList({
                   {track.explicit && <span className="explicit">E</span>}
                   {offline && <CloudDownload size={12} className="offline-badge" />}
                 </span>
-                <button className="row-artist" onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist, id: track.artistId })}>{track.artist}</button>
+                <span className="row-artist artist-credit">
+                  {trackCredits(track).map((artist, ai) => (
+                    <span key={artist.name}>
+                      {ai > 0 && ", "}
+                      <button
+                        onClick={() =>
+                          navigate({ type: "artist", title: artist.name, query: artist.name, id: artist.id })
+                        }
+                      >
+                        {artist.name}
+                      </button>
+                    </span>
+                  ))}
+                </span>
                 {track.addedByName && <span className="row-addedby">Added by {track.addedByName}</span>}
               </span>
             </span>

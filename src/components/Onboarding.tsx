@@ -3,6 +3,7 @@ import { Play, Search, Star, Globe, Bell, LogIn } from "lucide-react";
 import { useApp } from "../state/store";
 import { useI18n } from "../i18n";
 import { searchTracks } from "../lib/api";
+import { artistKey, splitArtists } from "../lib/artists";
 import { signInWithGoogle } from "../lib/auth";
 import { bgIsNative, bgRequestNotificationsPermission } from "../lib/backgroundAudio";
 
@@ -53,10 +54,13 @@ export function Onboarding({ onComplete }: Props) {
         const seen = new Set<string>();
         const artists: { key: string; name: string; artwork?: string }[] = [];
         for (const tr of tracks) {
-          const key = tr.artistId ?? tr.artist;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          artists.push({ key, name: tr.artist, artwork: tr.artwork });
+          for (const name of splitArtists(tr.artist)) {
+            const key = artistKey(name);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            artists.push({ key, name, artwork: tr.artwork });
+            if (artists.length >= 6) break;
+          }
           if (artists.length >= 6) break;
         }
         setResults(artists);

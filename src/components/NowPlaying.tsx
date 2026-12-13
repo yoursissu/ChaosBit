@@ -27,6 +27,7 @@ import {
 import { useApp, usePlayback } from "../state/store";
 import { fetchLyrics, activeLyricIndex, offsetLines, type LyricsResult } from "../lib/lyrics";
 import { formatTime } from "../lib/utils";
+import { primaryArtist, trackCredits } from "../lib/artists";
 import { AudioPipeline } from "./AudioPipeline";
 import { OutputSheet } from "./OutputSheet";
 
@@ -208,7 +209,20 @@ export function NowPlaying() {
       <div className="np-meta-row">
         <div className="np-meta-text">
           <h1>{currentTrack.title}</h1>
-          <button className="np-artist-link" onClick={() => navigate({ type: "artist", title: currentTrack.artist, query: currentTrack.artist, id: currentTrack.artistId })}>{currentTrack.artist}</button>
+          <span className="np-artist-link artist-credit">
+            {trackCredits(currentTrack).map((artist, ai) => (
+              <span key={artist.name}>
+                {ai > 0 && ", "}
+                <button
+                  onClick={() =>
+                    navigate({ type: "artist", title: artist.name, query: artist.name, id: artist.id })
+                  }
+                >
+                  {artist.name}
+                </button>
+              </span>
+            ))}
+          </span>
         </div>
         <div className="np-meta-actions">
           <button className={`np-circle-btn ${liked ? "active" : ""}`} onClick={() => toggleLike(currentTrack)} aria-label="Like">
@@ -446,9 +460,9 @@ export function NowPlaying() {
                 <span className="np-more-icon">{offline ? <Trash2 size={18} /> : <Download size={18} />}</span>
                 <span className="np-more-text"><span>{offline ? "Remove download" : "Save offline"}</span></span>
               </button>
-              <button className="np-more-row" onClick={() => { setShowMore(false); navigate({ type: "artist", title: currentTrack.artist, query: currentTrack.artist, id: currentTrack.artistId }); }}>
+              <button className="np-more-row" onClick={() => { setShowMore(false); navigate({ type: "artist", title: primaryArtist(currentTrack.artist), query: primaryArtist(currentTrack.artist), id: currentTrack.artistId }); }}>
                 <span className="np-more-icon"><UserRound size={18} /></span>
-                <span className="np-more-text"><span>Open artist</span><small>{currentTrack.artist}</small></span>
+                <span className="np-more-text"><span>Open artist</span><small>{primaryArtist(currentTrack.artist)}</small></span>
               </button>
               {currentTrack.albumId && (
                 <button className="np-more-row" onClick={() => { setShowMore(false); navigate({ type: "album", id: currentTrack.albumId, title: currentTrack.album }); }}>
@@ -468,7 +482,7 @@ export function NowPlaying() {
                 <span className="np-more-icon"><SlidersHorizontal size={18} /></span>
                 <span className="np-more-text"><span>Lyrics and offset</span><small>{formatOffset(offset)}</small></span>
               </button>
-              <button className="np-more-row" onClick={() => { setShowMore(false); toast("Radio starts from the artist page"); navigate({ type: "artist", title: currentTrack.artist, query: currentTrack.artist, id: currentTrack.artistId }); }}>
+              <button className="np-more-row" onClick={() => { setShowMore(false); toast("Radio starts from the artist page"); navigate({ type: "artist", title: primaryArtist(currentTrack.artist), query: primaryArtist(currentTrack.artist), id: currentTrack.artistId }); }}>
                 <span className="np-more-icon"><Radio size={18} /></span>
                 <span className="np-more-text"><span>More from this artist</span></span>
               </button>

@@ -1128,6 +1128,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (track: Track, force = false) => {
       const myAttempt = ++attemptRef.current;
       mediaErrorRef.current = null;
+
+      // Imported local files play straight from their blob URL. They are never
+      // looked up on YouTube or Piped, and they work without a network.
+      if (track.local && /^blob:|^data:/i.test(track.src || "")) {
+        engine.prime();
+        setPlayback({ state: "loading", message: null, trackId: track.id });
+        try {
+          backendRef.current = "engine";
+          streamMetaRef.current = null;
+          suppressToastRef.current = false;
+          await engine.play({ ...track, streamUrl: undefined, youtubeId: undefined });
+          if (attemptRef.current !== myAttempt) return;
+          setPlayback({ state: "playing", message: null, trackId: track.id });
+          preResolveNext();
+          return;
+        } catch (err) {
+          if (attemptRef.current !== myAttempt) return;
+          const raw = err instanceof Error ? err.message : mediaErrorRef.current || "";
+          const message = raw || "This local file could not play — try importing it again";
+          engine.pause();
+          setPlayback({ state: "error", message, trackId: track.id });
+          toast(message);
+          return;
+        }
+      }
+
       if (typeof navigator !== "undefined" && navigator.onLine === false && !stateRef.current.downloads[track.id]) {
         setPlayback({ state: "error", message: "This song isn’t downloaded — connect to the internet to play it", trackId: track.id });
         return;
@@ -1165,7 +1191,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         backendRef.current = "youtube";
         streamMetaRef.current = null;
         await engine.play({ ...track, youtubeId: videoId });
-        return confirmPlaying(12000);
+        return confirmPlaying(6000);
       };
 
       if (!force && !track.streamUrl) {

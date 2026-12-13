@@ -4,8 +4,6 @@ const REQUEST_TIMEOUT_MS = 9000;
 const STREAM_TTL_MS = 20 * 60 * 1000;
 const HEALTH_COOLDOWN_MS = 5 * 60 * 1000;
 const INSTANCE_LIST_TTL_MS = 24 * 60 * 60 * 1000;
-const STREAM_PROBE_TIMEOUT_MS = 2500;
-const PROBE_DEADLINE_MS = 2500;
 const SEARCH_TIMEOUT_MS = 7000;
 const LIST_BUDGET_MS = 1200;
 const RACE_WIDTH = 3;
@@ -16,7 +14,6 @@ const CUSTOM_INSTANCE_KEY = "chaosbit:piped:custom";
 const VIDEO_CACHE_KEY = "chaosbit:piped:videos:v1";
 const HEALTH_CACHE_KEY = "chaosbit:piped:health:v2";
 const PIPED_LIST_KEY = "chaosbit:piped:instances:v1";
-const INVIDIOUS_LIST_KEY = "chaosbit:invidious:instances:v1";
 const RESOLVE_DIAG_KEY = "chaosbit:playback:resolve-diag:v2";
 const RESOLVE_DIAG_HISTORY_KEY = "chaosbit:playback:resolve-diag-history:v1";
 const HEALTH_EVENTS_KEY = "chaosbit:stream-health:events:v1";
@@ -50,7 +47,7 @@ export interface TrackStream {
   itag?: number;
   mimeType: string;
   instance: string;
-  source: "piped" | "invidious";
+  source: "piped";
 }
 
 export interface ResolveAttempt {
@@ -69,7 +66,7 @@ export interface ResolveDiagnostic {
   artist: string;
   startedAt: number;
   finishedAt: number;
-  source: "piped" | "invidious" | "none";
+  source: "piped" | "none";
   quality?: Quality;
   itag?: number;
   mimeType?: string;
@@ -97,7 +94,7 @@ export interface InstanceHealth {
 
 export interface InstanceStatus {
   instance: string;
-  source: "piped" | "invidious";
+  source: "piped";
   health: InstanceHealth;
 }
 
@@ -162,35 +159,6 @@ async function fetchPipedInstanceList(): Promise<string[]> {
   }
 }
 
-async function fetchInvidiousInstanceList(): Promise<string[]> {
-  const cached = readCachedList(INVIDIOUS_LIST_KEY);
-  if (cached && cached.length) return cached;
-  try {
-    const res = await fetch("https://api.invidious.io/instances.json", { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as Array<[string, any]>;
-    const list = data
-      .filter(([, info]) => {
-        if (!info || !info.api) return false;
-        const monitor = info.monitor || {};
-        if (monitor.down) return false;
-        const uptime = typeof monitor.uptime === "number" ? monitor.uptime : 0;
-        if (uptime < 95) return false;
-        return true;
-      })
-      .map(([, info]) => normalizeUrl(info.uri || ""))
-      .filter(Boolean);
-    const unique = [...new Set(list)];
-    if (unique.length) {
-      cacheList(INVIDIOUS_LIST_KEY, unique);
-      return unique;
-    }
-    return [];
-  } catch {
-    return [];
-  }
-}
-
 export function getCustomPipedInstance(): string {
   try {
     return normalizeUrl(localStorage.getItem(CUSTOM_INSTANCE_KEY) ?? "");
@@ -228,11 +196,6 @@ export function pipedInstances(): string[] {
   return [...new Set(list.map(normalizeUrl).filter(Boolean))];
 }
 
-function invidiousInstancesSync(): string[] {
-  const cached = readCachedList(INVIDIOUS_LIST_KEY);
-  return cached && cached.length ? cached : [];
-}
-
 async function withBudget<T>(promise: Promise<T>, fallback: T, ms = LIST_BUDGET_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<T>((resolve) => {
@@ -251,11 +214,6 @@ export async function getPipedInstanceList(): Promise<string[]> {
   const base = live.length ? live : PIPED_INSTANCES;
   const list = custom ? [custom, ...base, ...PIPED_INSTANCES] : [...base, ...PIPED_INSTANCES];
   return [...new Set(list.map(normalizeUrl).filter(Boolean))];
-}
-
-export async function getInvidiousInstanceList(): Promise<string[]> {
-  const live = await withBudget(fetchInvidiousInstanceList(), [] as string[]);
-  return [...new Set(live.map(normalizeUrl).filter(Boolean))];
 }
 
 // ---------- health store ----------
@@ -328,12 +286,9 @@ export function getHealthEvents(): { host: string; time: number; ok: boolean; st
 export async function checkAllHosts(): Promise<void> {
   const statuses = getInstanceHealth();
   await Promise.all(
-    statuses.map(async ({ instance, source }) => {
+    statuses.map(async ({ instance }) => {
       const started = Date.now();
-      const url =
-        source === "piped"
-          ? `${instance}/search?q=test&filter=music_songs`
-          : `${instance}/api/v1/search?q=test&type=video`;
+      const url = `${instance}/search?q=test&filter=music_songs`;
       try {
         const res = await fetch(url, { cache: "no-store" });
         setHealth(instance, "search", res.ok, { status: res.status, ms: Date.now() - started });
@@ -347,13 +302,9 @@ export async function checkAllHosts(): Promise<void> {
 export function getInstanceHealth(): InstanceStatus[] {
   const store = readHealthStore();
   const piped = pipedInstances();
-  const inv = invidiousInstancesSync();
   const result: InstanceStatus[] = [];
   for (const instance of piped) {
     result.push({ instance, source: "piped", health: store[instance] || defaultHealth() });
-  }
-  for (const instance of inv) {
-    result.push({ instance, source: "invidious", health: store[instance] || defaultHealth() });
   }
   return result;
 }
@@ -645,66 +596,6 @@ async function searchPiped(instance: string, track: Track, diag: ResolveDiagnost
   }
 }
 
-async function searchInvidious(instance: string, track: Track, diag: ResolveDiagnostic): Promise<string | null> {
-  const started = Date.now();
-  try {
-    const q = `${track.artist} ${track.title}`.trim();
-    const url = `${instance}/api/v1/search?q=${encodeURIComponent(q)}&type=video`;
-    const { status, data } = await fetchJson(url, SEARCH_TIMEOUT_MS);
-    const items = Array.isArray(data) ? data : [];
-    const ms = Date.now() - started;
-    setHealth(instance, "search", true, { status, ms });
-
-    if (!items.length) {
-      diag.attempts.push({ stage: "invidious-search", instance, status, error: "no results", ok: false, at: Date.now() });
-      return null;
-    }
-
-    const wanted = fingerprint(track);
-    const scored = items
-      .map((item: any) => {
-        const title = String(item.title ?? "").toLowerCase();
-        const author = String(item.author ?? "").toLowerCase();
-        let score = 0;
-        if (title.includes(track.title.toLowerCase().slice(0, 18))) score += 2;
-        if (author && wanted.includes(author)) score += 2;
-        if (track.duration && item.lengthSeconds) {
-          const diff = Math.abs(item.lengthSeconds - track.duration);
-          if (diff <= 4) score += 3;
-          else if (diff <= 15) score += 1;
-        }
-        return { item, score };
-      })
-      .sort((a: any, b: any) => b.score - a.score);
-
-    for (const { item, score } of scored) {
-      if (score < 2) continue;
-      if (track.duration && item.lengthSeconds && Math.abs(item.lengthSeconds - track.duration) > Math.max(30, track.duration * 0.2)) {
-        continue;
-      }
-      if (item.videoId) {
-        diag.attempts.push({ stage: "invidious-search", instance, status, ok: true, at: Date.now() });
-        return String(item.videoId);
-      }
-    }
-    diag.attempts.push({ stage: "invidious-search", instance, status, error: "no video id", ok: false, at: Date.now() });
-    return null;
-  } catch (err) {
-    const httpErr = err as HttpError;
-    const ms = Date.now() - started;
-    setHealth(instance, "search", false, { status: httpErr.status, error: httpErr.message, ms });
-    diag.attempts.push({
-      stage: "invidious-search",
-      instance,
-      status: httpErr.status,
-      error: httpErr.message,
-      ok: false,
-      at: Date.now(),
-    });
-    return null;
-  }
-}
-
 // ---------- streams ----------
 
 interface PipedAudioStream {
@@ -745,19 +636,6 @@ function aacRank(s: { itag?: number; mimeType?: string; type?: string; codec?: s
 }
 
 function pickPipedStream(pool: any[], tier?: Quality): any {
-  const q = tier ?? "high";
-  const items = pool.map((s) => ({ s, br: Number(s?.bitrate ?? 0) }));
-  if (q === "saver") {
-    items.sort((a, b) => a.br - b.br || aacRank(a.s) - aacRank(b.s));
-  } else if (q === "balanced") {
-    items.sort((a, b) => Math.abs(a.br - 128) - Math.abs(b.br - 128) || aacRank(a.s) - aacRank(b.s));
-  } else {
-    items.sort((a, b) => b.br - a.br || aacRank(a.s) - aacRank(b.s));
-  }
-  return items[0]?.s ?? pool[0];
-}
-
-function pickInvidiousStream(pool: any[], tier?: Quality): any {
   const q = tier ?? "high";
   const items = pool.map((s) => ({ s, br: Number(s?.bitrate ?? 0) }));
   if (q === "saver") {
@@ -821,14 +699,6 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
       source: "piped",
     };
 
-    const valid = await probeStreamUrl(stream.url);
-    if (!valid) {
-      const msg = "Stream URL failed validation";
-      setHealth(instance, "streams", false, { status, error: msg, ms });
-      diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now() });
-      throw new HttpError(msg);
-    }
-
     setHealth(instance, "streams", true, { status, ms });
     diag.attempts.push({ stage: "streams", instance, status, ok: true, at: Date.now() });
     return stream;
@@ -852,133 +722,6 @@ async function streamFromPiped(instance: string, videoId: string, track: Track, 
     }
     throw err;
   }
-}
-
-async function streamFromInvidious(instance: string, videoId: string, track: Track, diag: ResolveDiagnostic, quality?: Quality): Promise<TrackStream> {
-  const started = Date.now();
-  try {
-    const { status, data } = await fetchJson(`${instance}/api/v1/videos/${videoId}`);
-    const d = data as any;
-    const adaptive = Array.isArray(d?.adaptiveFormats) ? d.adaptiveFormats : [];
-    const audioAdaptive = adaptive.filter((f: any) => String(f?.type ?? "").startsWith("audio/"));
-    let candidates = audioAdaptive;
-    if (!candidates.length && Array.isArray(d?.formatStreams)) {
-      candidates = d.formatStreams.filter((f: any) => String(f?.type ?? "").startsWith("audio/"));
-    }
-    const ms = Date.now() - started;
-
-    if (!candidates.length) {
-      setHealth(instance, "streams", false, { status, error: "No audio format", ms });
-      diag.attempts.push({ stage: "invidious-streams", instance, status, error: "No audio format", ok: false, at: Date.now() });
-      throw new HttpError("No audio format returned");
-    }
-
-    const duration = Number(d?.lengthSeconds ?? 0);
-    if (duration < 60) {
-      const msg = `Stream too short (${duration}s)`;
-      setHealth(instance, "streams", false, { status, error: msg, ms });
-      diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
-      throw new HttpError(msg);
-    }
-    if (track.duration && track.duration >= 60) {
-      const diff = Math.abs(duration - track.duration);
-      if (diff > Math.max(15, track.duration * 0.2)) {
-        const msg = `Duration mismatch — got ${duration}s, expected ~${track.duration}s`;
-        setHealth(instance, "streams", false, { status, error: msg, ms });
-        diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
-        throw new HttpError(msg);
-      }
-    }
-
-    const supported = candidates.filter((f: any) => supportsMime(String(f?.type ?? "")));
-    const pool = supported.length ? supported : candidates;
-    const best = pickInvidiousStream(pool, quality);
-    const stream: TrackStream = {
-      url: String(best.url),
-      videoId,
-      duration: duration || track.duration,
-      bitrate: Number(best.bitrate ?? 0),
-      itag: Number(best.itag ?? 0) || undefined,
-      mimeType: String(best.type ?? "").split(";")[0].trim() || "audio/webm",
-      instance,
-      source: "invidious",
-    };
-
-    const valid = await probeStreamUrl(stream.url);
-    if (!valid) {
-      const msg = "Stream URL failed validation";
-      setHealth(instance, "streams", false, { status, error: msg, ms });
-      diag.attempts.push({ stage: "invidious-streams", instance, status, error: msg, ok: false, at: Date.now() });
-      throw new HttpError(msg);
-    }
-
-    setHealth(instance, "streams", true, { status, ms });
-    diag.attempts.push({ stage: "invidious-streams", instance, status, ok: true, at: Date.now() });
-    return stream;
-  } catch (err) {
-    const httpErr = err as HttpError;
-    const already = diag.attempts.some((a) => a.instance === instance && a.stage === "invidious-streams" && a.at >= started);
-    if (!already) {
-      setHealth(instance, "streams", false, { status: httpErr.status, error: httpErr.message });
-      diag.attempts.push({
-        stage: "invidious-streams",
-        instance,
-        status: httpErr.status,
-        error: httpErr.message,
-        ok: false,
-        at: Date.now(),
-      });
-    }
-    throw err;
-  }
-}
-
-async function probeStreamUrl(url: string): Promise<boolean> {
-  return validateStreamUrl(url, undefined, undefined);
-}
-
-/** Never let the probe delay playback: an unconfirmed URL counts as usable. */
-async function validateStreamUrl(
-  url: string,
-  _mimeType: string | undefined,
-  _diag: ResolveDiagnostic | undefined
-): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(true), PROBE_DEADLINE_MS);
-  });
-  try {
-    return await Promise.race([probe(url), deadline]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function probe(url: string): Promise<boolean> {
-  const tryFetch = async (method: string, range?: string): Promise<boolean | null> => {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), STREAM_PROBE_TIMEOUT_MS);
-      const headers: Record<string, string> = {};
-      if (range) headers.Range = range;
-      const res = await fetch(url, { method, headers, signal: controller.signal, cache: "no-store", mode: "cors" });
-      clearTimeout(timer);
-      if (!res.ok && res.status !== 206) return false;
-      const ct = res.headers.get("content-type") || "";
-      if (ct && !ct.includes("audio") && !ct.includes("octet-stream") && !ct.includes("video")) return false;
-      return true;
-    } catch {
-      return null;
-    }
-  };
-
-  let result = await tryFetch("HEAD");
-  if (result === null) result = await tryFetch("GET", "bytes=0-0");
-  if (result === null) {
-    // Could not validate due to CORS/network; do not block playback.
-    return true;
-  }
-  return result;
 }
 
 // ---------- resolve ----------
@@ -1031,10 +774,11 @@ async function resolveTrackStreamInner(track: Track, force: boolean, quality?: Q
       return cached.stream;
     }
 
-    const piped = await getPipedInstanceList();
+    // Start from the bundled server list at once. The live list is only warmed
+    // for later songs, so a tap never waits on it.
+    void fetchPipedInstanceList();
     const custom = getCustomPipedInstance();
-    const baseInstances = custom ? [custom, ...piped] : [...piped];
-    const instances = [...new Set(baseInstances.map(normalizeUrl).filter(Boolean))];
+    const instances = pipedInstances();
 
     // Search stage.
     let videoId: string | null = force ? null : (track.youtubeId || cachedVideoId(track));
@@ -1069,35 +813,8 @@ async function resolveTrackStreamInner(track: Track, force: boolean, quality?: Q
       }
     }
 
-    // Invidious search fallback.
     if (!videoId) {
-      const invInstances = await getInvidiousInstanceList();
-      const invOrder = sortInstances(invInstances, "search");
-      const usableInv = invOrder.filter((instance) => {
-        if (isInCooldown(instance)) {
-          diag.attempts.push({ stage: "invidious-search", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
-          return false;
-        }
-        return true;
-      });
-      for (let i = 0; i < usableInv.length; i += RACE_WIDTH) {
-        const batch = usableInv.slice(i, i + RACE_WIDTH);
-        const hit = await firstHit(
-          batch.map((instance) => async () => {
-            const id = await searchInvidious(instance, track, diag);
-            return id ? { id, instance } : null;
-          })
-        );
-        if (hit) {
-          videoId = hit.id;
-          searchInstance = hit.instance;
-          break;
-        }
-      }
-    }
-
-    if (!videoId) {
-      const searchAttempts = diag.attempts.filter((a) => a.stage === "search" || a.stage === "invidious-search");
+      const searchAttempts = diag.attempts.filter((a) => a.stage === "search");
       const allBlocked = searchAttempts.length > 0 && searchAttempts.every((a) => /LOGIN_REQUIRED|blocked|500/i.test(a.error || ""));
       const allUnreachable = searchAttempts.length > 0 && searchAttempts.every((a) => /timed out|unreachable|HTTP|NetworkError|Failed to fetch|cooldown/i.test(a.error || ""));
       if (allBlocked) throw new Error("BLOCKED");
@@ -1143,27 +860,6 @@ async function resolveTrackStreamInner(track: Track, force: boolean, quality?: Q
           streamFromPiped(instance, vid, track, diag, quality).catch(noteFailure)
         )
       );
-    }
-
-    // Invidious streams fallback.
-    if (!stream) {
-      const invInstances = await getInvidiousInstanceList();
-      const invOrder = sortInstances(invInstances, "streams");
-      const usableInvHosts = invOrder.filter((instance) => {
-        if (isInCooldown(instance)) {
-          diag.attempts.push({ stage: "invidious-streams", instance, status: 0, error: "cooldown active", ok: false, at: Date.now() });
-          return false;
-        }
-        return true;
-      });
-      for (let i = 0; i < usableInvHosts.length && !stream; i += RACE_WIDTH) {
-        const batch = usableInvHosts.slice(i, i + RACE_WIDTH);
-        stream = await firstHit(
-          batch.map((instance) => () =>
-            streamFromInvidious(instance, vid, track, diag, quality).catch(noteFailure)
-          )
-        );
-      }
     }
 
     if (!stream) {

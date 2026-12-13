@@ -10,7 +10,7 @@ const DASH = "—";
 
 const khz = (rate: number | null | undefined) => (rate ? `${(rate / 1000).toFixed(1)} kHz` : DASH);
 
-/** Piped reports bits per second; some instances report kbps. Show one honest unit. */
+/** The stream servers report bits per second; some report kbps. Show one honest unit. */
 const kbps = (value: number | null | undefined) => {
   if (!value || value <= 0) return DASH;
   return `${Math.round(value > 10000 ? value / 1000 : value)} kbps`;
@@ -22,18 +22,11 @@ const dbfs = (value: number | null) => {
   return `${value.toFixed(1)} dBFS`;
 };
 
-/** Where the audio actually comes from, derived from the element's current URL. */
+/** Where the audio actually comes from. Every stream is YouTube or a saved file. */
 function sourceKind(src: string, local?: boolean): string {
   if (!src) return DASH;
-  if (src.startsWith("blob:") || src.startsWith("data:")) return "Local file";
-  try {
-    const host = new URL(src).host.replace(/^www\./, "");
-    if (/youtube|googlevideo/i.test(host)) return "YouTube";
-    if (/itunes|mzstatic|apple/i.test(host)) return "iTunes catalog (Apple)";
-    return host;
-  } catch {
-    return local ? "Local file" : DASH;
-  }
+  if (local || src.startsWith("blob:") || src.startsWith("data:")) return "Local file";
+  return "YouTube";
 }
 
 /** Container/codec name only; the stream itself is always AAC here. */

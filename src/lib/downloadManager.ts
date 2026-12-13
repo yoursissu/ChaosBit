@@ -241,11 +241,13 @@ export class DownloadManager {
     try {
       // resolve stream fresh
       let track = item.track;
-      if (!track.src && !track.streamUrl) {
+      // Only a full YouTube stream is downloaded. A catalogue preview URL is
+      // never saved as the song.
+      if (!track.streamUrl) {
         const stream = await resolveTrackStream(track, false, this.opts.getTier());
         track = { ...track, src: stream.url, streamUrl: stream.url, duration: stream.duration || track.duration };
         item.track = track;
-      } else if (track.streamUrl && !track.src) {
+      } else if (track.src !== track.streamUrl) {
         track = { ...track, src: track.streamUrl };
         item.track = track;
       }
@@ -378,5 +380,5 @@ export class DownloadManager {
 }
 
 function trackResolved(t: Track) {
-  return !!(t.src || t.streamUrl);
+  return !!(t.streamUrl || t.local);
 }

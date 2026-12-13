@@ -237,10 +237,17 @@ class AudioEngine {
         }
       });
       el.addEventListener("error", () => {
-        if (i === this.active && el.dataset.trackId) {
-          const e = el.error;
-          this.onError?.(e ? (e.message || `Audio could not load (code ${e.code})`) : "Audio could not load");
+        if (i !== this.active || !el.dataset.trackId) return;
+        const cur = this.current;
+        if (cur && /^https?:/i.test(cur.src) && !cur.local) {
+          // The host may refuse both CORS and the graph: remember that and play
+          // the same URL straight from the element instead of failing.
+          try { corsCache.set(new URL(cur.src).host, { ok: false, at: Date.now() }); } catch { /* ignore */ }
+          void this.playDirect(cur, true);
+          return;
         }
+        const e = el.error;
+        this.onError?.(e ? (e.message || `Audio could not load (code ${e.code})`) : "Audio could not load");
       });
     }
     return ctx;
@@ -418,6 +425,8 @@ class AudioEngine {
   }
 
   async play(track: Track, autoplay = true) {
+    // The full YouTube stream wins over a catalogue preview URL left on the track.
+    if (track.streamUrl && track.streamUrl !== track.src) track = { ...track, src: track.streamUrl };
     // CORS probe: if the host does not allow CORS, use direct (non-graph) playback.
     const isRemote = /^https?:/i.test(track.src) && !track.local;
     if (isRemote) {
@@ -1140,15 +1149,17 @@ async function corsAllowed(url: string): Promise<boolean> {
   try { host = new URL(url).host; } catch { /* keep */ }
   const cached = corsCache.get(host);
   if (cached && Date.now() - cached.at < CORS_CACHE_TTL) return cached.ok;
-  let ok = false;
+  let ok = true;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 1200);
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 5000);
     await fetch(url, { method: "GET", mode: "cors", cache: "no-store", signal: ctrl.signal, headers: { Range: "bytes=0-0" } });
+  } catch (err) {
+    // A slow answer is not proof of failure: start on the graph path and fall
+    // back to direct playback if the element errors.
+    ok = err instanceof Error && err.name === "AbortError";
+  } finally {
     clearTimeout(t);
-    ok = true;
-  } catch {
-    ok = false;
   }
   corsCache.set(host, { ok, at: Date.now() });
   return ok;

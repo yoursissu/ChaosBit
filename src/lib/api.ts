@@ -1,4 +1,5 @@
 import type { AlbumRef, ArtistRef, Track } from "../types";
+import { primaryArtist } from "./artists";
 
 const ITUNES = "https://itunes.apple.com";
 const CACHE_PREFIX = "chaosbit:cache:";
@@ -38,7 +39,8 @@ interface ItunesResponse {
 }
 
 function mapSong(r: ItunesSong): Track | null {
-  if (!r.previewUrl || !r.trackName) return null;
+  // Audio comes from YouTube, so a song without an Apple preview still counts.
+  if (!r.trackName) return null;
   return {
     id: `it_${r.trackId}`,
     title: r.trackName,
@@ -46,7 +48,7 @@ function mapSong(r: ItunesSong): Track | null {
     album: r.collectionName ?? "Unknown Album",
     artwork: artwork(r.artworkUrl100, artworkSize),
     duration: (r.trackTimeMillis ?? 30000) / 1000,
-    src: r.previewUrl,
+    src: r.previewUrl ?? "",
     genre: r.primaryGenreName,
     year: r.releaseDate ? r.releaseDate.slice(0, 4) : undefined,
     releaseDate: r.releaseDate,
@@ -146,7 +148,7 @@ export async function searchEverything(term: string, country?: string): Promise<
   }
   for (const t of tracks) {
     if (t.artistId && !artists.has(t.artistId.replace("ar_", "")) && t.artwork) {
-      artists.set(t.artistId.replace("ar_", ""), { id: t.artistId, name: t.artist, artwork: t.artwork });
+      artists.set(t.artistId.replace("ar_", ""), { id: t.artistId, name: primaryArtist(t.artist), artwork: t.artwork });
     }
     if (t.albumId && !albums.has(t.albumId.replace("al_", "")) && t.artwork) {
       albums.set(t.albumId.replace("al_", ""), { id: t.albumId, name: t.album, artist: t.artist, artwork: t.artwork });
@@ -238,14 +240,17 @@ export async function loadTopArtists(limit = 10, country?: string): Promise<TopA
   for (const row of rows) {
     if (row.status !== "fulfilled") continue;
     for (const track of row.value) {
-      if (!track.artistId || !track.artist) continue;
-      const seen = tally.get(track.artistId);
+      // A featured artist is not the main artist of the song.
+      const name = primaryArtist(track.artist);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const seen = tally.get(key);
       if (seen) {
         seen.score += 1;
         if (!seen.artist.artwork && track.artwork) seen.artist.artwork = track.artwork;
       } else {
-        tally.set(track.artistId, {
-          artist: { id: track.artistId, name: track.artist, artwork: track.artwork },
+        tally.set(key, {
+          artist: { id: track.artistId ?? "", name, artwork: track.artwork },
           score: 1,
         });
       }
@@ -309,6 +314,25 @@ export async function lookupArtist(id: string): Promise<ArtistDetails | null> {
     };
     cacheSet(key, details);
     return details;
+  } catch {
+    return null;
+  }
+}
+
+/** Find the catalog id of one artist by exact name. */
+export async function lookupArtistIdByName(name: string): Promise<string | null> {
+  const q = name.trim();
+  if (!q) return null;
+  const key = `artistName:${q.toLowerCase()}`;
+  const cached = cacheGet<string | null>(key);
+  if (cached) return cached;
+  try {
+    const data = await getJson(`${ITUNES}/search?term=${encodeURIComponent(q)}&entity=musicArtist&limit=10`);
+    const want = q.toLowerCase();
+    const hit = (data.results ?? []).find((r: any) => String(r.artistName ?? "").trim().toLowerCase() === want);
+    const id = hit?.artistId ? `ar_${hit.artistId}` : null;
+    cacheSet(key, id);
+    return id;
   } catch {
     return null;
   }

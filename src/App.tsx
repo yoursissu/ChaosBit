@@ -116,7 +116,9 @@ function TopBar() {
         aria-expanded={menuOpen}
         aria-label="ChaosBit menu"
       >
-        <span className="topbar-brand">ChaosBit</span>
+        <span className="topbar-brand">
+          Chaos<em className="brand-sticker">Bit</em>
+        </span>
         <ChevronDown size={16} className={`brand-chev ${menuOpen ? "open" : ""}`} />
       </button>
       <button

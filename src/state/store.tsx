@@ -12,6 +12,7 @@ import {
 import { engine, type EngineSnapshot } from "../audio/engine";
 import type { Playlist, PlaylistRule, Quality, RepeatMode, Settings, Track, ViewState } from "../types";
 import { buildSmartPlaylistTracks } from "../lib/smartPlaylists";
+import { appThemeFor } from "../lib/themes";
 import { extractPalette, shuffleArray, uid } from "../lib/utils";
 import { getUserId, getGuestName, setGuestName } from "../lib/userId";
 import { logEvent } from "../lib/appLog";
@@ -85,6 +86,7 @@ export function setPlaybackSnapshot(s: EngineSnapshot) {
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "dark",
+  skin: "compact",
   qualityWifi: "high",
   qualityMobile: "balanced",
   crossfade: 0,
@@ -2814,20 +2816,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [lyricsOffsets]);
 
-  // theme: dark / light / follow the system
+  // light / dark / follow the system
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const apply = () => {
       const resolved = settings.theme === "system" ? (media.matches ? "light" : "dark") : settings.theme;
       document.documentElement.dataset.theme = resolved;
-      document
-        .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", resolved === "light" ? "#f6f4fc" : "#06050d");
     };
     apply();
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [settings.theme]);
+
+  // app theme: one named UI design at a time (see src/lib/themes.ts).
+  // The design layer is a stylesheet injected only while that theme is active.
+  useEffect(() => {
+    const theme = appThemeFor(settings.skin);
+    document.documentElement.dataset.skin = theme.id;
+
+    const layerId = "chaosbit-skin-layer";
+    let layer = document.getElementById(layerId) as HTMLStyleElement | null;
+    if (theme.css) {
+      if (!layer) {
+        layer = document.createElement("style");
+        layer.id = layerId;
+        document.head.appendChild(layer);
+      }
+      if (layer.textContent !== theme.css) layer.textContent = theme.css;
+    } else if (layer) {
+      layer.remove();
+    }
+
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.swatch.bg);
+  }, [settings.skin]);
 
   // liquid-glass intensity for the floating nav bar
   useEffect(() => {
@@ -3026,17 +3047,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // dynamic artwork-driven theming
   useEffect(() => {
     const root = document.documentElement;
+    // Artwork colours go to --art-accent; the UI accent stays the fixed brand pink.
     if (!settings.dynamicTheme || !currentTrack?.artwork) {
-      root.style.setProperty("--accent", "#1ed760");
-      root.style.setProperty("--accent-2", "#2ee6c5");
-      setPalette({ accent: "#1ed760", secondary: "#2ee6c5" });
+      root.style.setProperty("--art-accent", "#ff5277");
+      root.style.setProperty("--art-accent-2", "#f2c14e");
+      setPalette({ accent: "#ff5277", secondary: "#f2c14e" });
       return;
     }
     let cancelled = false;
     extractPalette(currentTrack.artwork).then((p) => {
       if (cancelled) return;
-      root.style.setProperty("--accent", p.accent);
-      root.style.setProperty("--accent-2", p.secondary);
+      root.style.setProperty("--art-accent", p.accent);
+      root.style.setProperty("--art-accent-2", p.secondary);
       setPalette({ accent: p.accent, secondary: p.secondary });
     });
     return () => {

@@ -73,6 +73,8 @@ export interface Playlist {
 
 export interface Settings {
   theme: ThemeMode;
+  /** Named app theme (see src/lib/themes.ts). */
+  skin: string;
   qualityWifi: Quality;
   qualityMobile: Quality;
   crossfade: number;

@@ -20,25 +20,16 @@ import {
 } from "lucide-react";
 import { useApp } from "../state/store";
 import { AudioPipeline, PipelineSummary } from "../components/AudioPipeline";
+import { ThemeSection } from "../components/ThemeSection";
 import { EQ_PRESETS } from "../lib/eqPresets";
 import { useInstallPrompt } from "../lib/install";
 import { isOwner } from "../lib/owner";
 import { pushSupported, pushPermission, pushOptIn, setPushOptIn, subscribePush, unsubscribePush, pushServerAvailable, mutedArtists, unmuteArtist } from "../lib/push";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
-import { clearInstanceHealth, getInstanceHealth, getCustomPipedInstance, getLastResolveDiagnostic, getResolveDiagnosticHistory, setCustomPipedInstance } from "../lib/streams";
+import { getInstanceHealth, getLastResolveDiagnostic, getResolveDiagnosticHistory } from "../lib/streams";
 import { installedVersion } from "../lib/updates";
 import { redirectUrl } from "../lib/auth";
-import {
-  listSources,
-  saveSource,
-  deleteSource,
-  newSourceId,
-  normalizeBase,
-  healthCheck,
-  testSource,
-  type Source,
-} from "../lib/sources";
 import type { Quality } from "../types";
 import type { LibrarySnapshot } from "../lib/cloud";
 
@@ -127,11 +118,6 @@ export function SettingsView() {
       return {};
     }
   });
-  const [sources, setSources] = useState<Source[]>(() => listSources());
-  const [customPiped, setCustomPiped] = useState(() => getCustomPipedInstance());
-  const [serverStatus, setServerStatus] = useState(() => getInstanceHealth());
-  const [srcForm, setSrcForm] = useState<Partial<Source> | null>(null);
-  const [srcBusy, setSrcBusy] = useState<string | null>(null);
   const { canInstall, installed, promptInstall } = useInstallPrompt();
   const [pushServer, setPushServer] = useState<boolean | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -141,9 +127,6 @@ export function SettingsView() {
   const importInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     void pushServerAvailable().then(setPushServer);
-  }, []);
-  useEffect(() => {
-    setServerStatus(getInstanceHealth());
   }, []);
 
   const applySleep = (minutes: number | null, mode: "minutes" | "track" = "minutes") => {
@@ -454,7 +437,7 @@ export function SettingsView() {
         <h2>Appearance</h2>
         <div className="setting-row">
           <span className="setting-text">
-            <strong>Theme</strong>
+            <strong>Color mode</strong>
             <em>Frosted-glass Material 3 surfaces in a light or dark ramp</em>
           </span>
           <div className="segmented">
@@ -823,73 +806,6 @@ export function SettingsView() {
       </section>
 
       <section className="settings-card">
-        <h2>Pluggable sources</h2>
-        <p className="settings-note">
-          Register module sources (audio catalogs or metadata providers). Health-check pings the base URL; Test hits
-          <code> /search?q=...</code>.
-        </p>
-        {sources.map((s) => (
-          <div key={s.id} className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <span className="setting-text">
-                <strong>{s.name}</strong>
-                <em>{s.baseUrl} · {s.type}{s.enabled ? "" : " · disabled"}</em>
-              </span>
-              <div className="row-actions">
-                <button className="pill-btn" disabled={srcBusy === s.id} onClick={async () => { setSrcBusy(s.id); await healthCheck(s); setSources(listSources()); setSrcBusy(null); toast("Health check done"); }}>
-                  Health
-                </button>
-                <button className="pill-btn" disabled={srcBusy === s.id} onClick={async () => { setSrcBusy(s.id); const r = await testSource(s); setSources(listSources()); setSrcBusy(null); toast(r.message); }}>
-                  Test
-                </button>
-                <button className="pill-btn" onClick={() => setSrcForm(s)}>Edit</button>
-                <button className="pill-btn danger" onClick={() => { deleteSource(s.id); setSources(listSources()); toast("Source removed"); }}>Remove</button>
-              </div>
-            </div>
-            {s.lastHealth && (
-              <em style={{ fontSize: 12, color: s.lastHealth.ok ? "var(--accent)" : "#ff9a9a" }}>
-                {s.lastHealth.ok ? "✓" : "✗"} {s.lastHealth.message} · {new Date(s.lastHealth.at).toLocaleTimeString()}
-              </em>
-            )}
-          </div>
-        ))}
-        {srcForm ? (
-          <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-            <input className="sync-input" placeholder="Name" value={srcForm.name ?? ""} onChange={(e) => setSrcForm({ ...srcForm, name: e.target.value })} />
-            <input className="sync-input" placeholder="Base URL (https://...)" value={srcForm.baseUrl ?? ""} onChange={(e) => setSrcForm({ ...srcForm, baseUrl: e.target.value })} />
-            <select className="sync-input" value={srcForm.type ?? "generic"} onChange={(e) => setSrcForm({ ...srcForm, type: e.target.value as Source["type"] })}>
-              <option value="generic">generic</option>
-              <option value="subsonic">subsonic</option>
-              <option value="custom">custom</option>
-            </select>
-            <label className="setting-row">
-              <span className="setting-text"><strong>Enabled</strong></span>
-              <button className={`switch ${srcForm.enabled !== false ? "on" : ""}`} onClick={() => setSrcForm({ ...srcForm, enabled: srcForm.enabled === false })} type="button"><span /></button>
-            </label>
-            <div className="row-actions">
-              <button className="pill-btn accent" onClick={() => {
-                const src: Source = {
-                  id: srcForm.id ?? newSourceId(),
-                  name: (srcForm.name ?? "").trim() || "Untitled source",
-                  baseUrl: normalizeBase(srcForm.baseUrl ?? ""),
-                  type: (srcForm.type as Source["type"]) ?? "generic",
-                  headers: srcForm.headers ?? {},
-                  enabled: srcForm.enabled !== false,
-                };
-                saveSource(src);
-                setSources(listSources());
-                setSrcForm(null);
-                toast("Source saved");
-              }}>Save</button>
-              <button className="pill-btn" onClick={() => setSrcForm(null)}>Cancel</button>
-            </div>
-          </div>
-        ) : (
-          <button className="pill-btn accent" onClick={() => setSrcForm({ enabled: true, type: "generic" })}>Add source</button>
-        )}
-      </section>
-
-      <section className="settings-card">
         <h2>Storage</h2>
         <div className="setting-row">
           <span className="setting-text">
@@ -980,55 +896,17 @@ export function SettingsView() {
           </h2>
           <p>
             A cosmic music streaming client with a dual-slot crossfade engine, gapless playback, a ten-band Web Audio
-            equalizer, synced lyrics and offline downloads. Music previews and metadata come from the Apple iTunes
-            catalog; lyrics from LRCLIB and Lyrics.ovh. ChaosBit hosts no media files.
+            equalizer, synced lyrics and offline downloads. Audio plays from YouTube. Song names and artwork come from
+            the Apple iTunes catalog; lyrics from LRCLIB and Lyrics.ovh. ChaosBit hosts no media files.
           </p>
           <span className="badge ghost">Version 1.0.0 · Built for the browser</span>
         </div>
       </section>
 
+      <ThemeSection />
+
       <section className="settings-card">
-        <h2>Song servers (advanced)</h2>
-        <label className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
-          <span className="setting-text">
-            <strong>Custom Piped instance URL</strong>
-            <em>When set, this server is tried first. Leave empty for automatic.</em>
-          </span>
-          <input
-            className="input"
-            type="url"
-            value={customPiped}
-            placeholder="https://pipedapi.example.com"
-            onChange={(e) => setCustomPiped(e.target.value)}
-            onBlur={() => {
-              const ok = setCustomPipedInstance(customPiped);
-              if (!ok) toast("Invalid instance URL");
-              setServerStatus(getInstanceHealth());
-            }}
-          />
-        </label>
-        <div className="setting-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
-          <span className="setting-text">
-            <strong>Server status</strong>
-            <em>Green = healthy, red = failed (5 minute cooldown)</em>
-          </span>
-          <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 12 }}>
-            {serverStatus.map((s) => (
-              <li key={s.instance} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "4px 0" }}>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.instance}</span>
-                <span>
-                  search{" "}
-                  <span style={{ color: s.health.search.ok === false ? "#ff4d6d" : s.health.search.ok === true ? "#22c55e" : "#9ca3af" }}>●</span>
-                  {" "}streams{" "}
-                  <span style={{ color: s.health.streams.ok === false ? "#ff4d6d" : s.health.streams.ok === true ? "#22c55e" : "#9ca3af" }}>●</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-          <button className="pill-btn" onClick={() => { clearInstanceHealth(); setServerStatus(getInstanceHealth()); toast("Server health reset"); }}>
-            Reset server health
-          </button>
-        </div>
+        <h2>Stream health</h2>
         {isOwner(account) && (
           <div className="setting-row" style={{ marginTop: 8 }}>
             <span className="setting-text">

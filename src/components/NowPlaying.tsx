@@ -237,7 +237,7 @@ export function NowPlaying() {
             value={Math.min(snap.time, duration || 1)}
             onChange={(e) => seek(parseFloat(e.target.value))}
             aria-label="Seek"
-            style={{ background: `linear-gradient(to right, #FF4D6D ${pct}%, rgba(255,255,255,0.18) ${pct}%)` }}
+            style={{ background: `linear-gradient(to right, var(--accent) ${pct}%, rgba(255,255,255,0.18) ${pct}%)` }}
           />
           {highlight !== null && duration > 0 && (
             <button
@@ -280,7 +280,7 @@ export function NowPlaying() {
           value={settings.muted ? 0 : settings.volume}
           onChange={(e) => updateSettings({ volume: parseFloat(e.target.value), muted: false })}
           aria-label="Volume"
-          style={{ background: `linear-gradient(to right, #FF4D6D ${(settings.muted ? 0 : settings.volume) * 100}%, rgba(255,255,255,0.18) ${(settings.muted ? 0 : settings.volume) * 100}%)` }}
+          style={{ background: `linear-gradient(to right, var(--accent) ${(settings.muted ? 0 : settings.volume) * 100}%, rgba(255,255,255,0.18) ${(settings.muted ? 0 : settings.volume) * 100}%)` }}
         />
         <Volume2 size={16} />
       </div>

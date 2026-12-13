@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Play, Sparkles, Compass } from "lucide-react";
+import { Play, Compass } from "lucide-react";
 import { GENRE_ROWS, loadGenreRow, type GenreRow } from "../lib/api";
 import { useGeoCountry } from "../lib/geo";
 import { loadRegionFeed, profileFor, type RegionLane } from "../lib/regionCatalog";
@@ -156,15 +156,14 @@ export function Home() {
       </header>
 
       <section className="hero">
+        <span className="hero-rank" aria-hidden="true">01</span>
         <div className="hero-bg">
           {featured?.tracks[0]?.artwork && <img src={featured.tracks[0].artwork} alt="" />}
         </div>
         <div className="hero-grain" />
         <div className="hero-content">
           <span className="hero-chip">{featured?.title ?? "Curated mix"}</span>
-          <span className="eyebrow">
-            <Sparkles size={13} /> Featured orbit
-          </span>
+          <span className="hero-eyebrow">Featured</span>
           <h1>{loading ? "Tuning the receivers…" : featured?.title ?? "Welcome to ChaosBit"}</h1>
           <p>
             {featured?.tracks[0]

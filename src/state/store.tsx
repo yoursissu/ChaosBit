@@ -314,7 +314,6 @@ interface AppContextValue {
   navDepth: number;
   queueOpen: boolean;
   nowPlayingOpen: boolean;
-  miniPlayerHidden: boolean;
   eqOpen: boolean;
   sleepEndsAt: number | null;
   sleepMode: "minutes" | "track";
@@ -333,7 +332,6 @@ interface AppContextValue {
   goBack: () => void;
   setQueueOpen: (open: boolean) => void;
   setNowPlayingOpen: (open: boolean) => void;
-  setMiniPlayerHidden: (hidden: boolean) => void;
   setEqOpen: (open: boolean) => void;
   toast: (message: string) => void;
   playTracks: (tracks: Track[], startIndex?: number, label?: string) => void;
@@ -553,7 +551,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [navStack, setNavStack] = useState<ViewState[]>([{ type: "home" }]);
   const [queueOpen, setQueueOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
-  const [miniPlayerHidden, setMiniPlayerHidden] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
   const [bgPermission, setBgPermission] = useState<BgPermission>("unsupported");
   const [bgAskOpen, setBgAskOpen] = useState(false);
@@ -1368,7 +1365,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: working[i].title, artist: working[i].artist, album: working[i].album, duration: working[i].duration });
       armFrom(working, i, stateRef.current.settings.repeat);
-      setMiniPlayerHidden(false);
     },
     [armFrom, recordPlay, withOffline, preResolveNext]
   );
@@ -1395,7 +1391,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currentPlayAwardedRef.current = false;
       void scrobbleNowPlaying({ title: mapped[i].title, artist: mapped[i].artist, album: mapped[i].album, duration: mapped[i].duration });
       armFrom(mapped, i, stateRef.current.settings.repeat);
-      setMiniPlayerHidden(false);
     },
     [armFrom, recordPlay, withOffline, preResolveNext]
   );
@@ -1589,7 +1584,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     currentPlayAwardedRef.current = false;
     void scrobbleNowPlaying({ title: queueTracks[0].title, artist: queueTracks[0].artist, album: queueTracks[0].album, duration: queueTracks[0].duration });
     armFrom(queueTracks, 0, stateRef.current.settings.repeat);
-    setMiniPlayerHidden(false);
   }, [liked, history, withOffline, recordPlay, playResolved, preResolveNext, armFrom]);
 
   const stopRadio = useCallback(() => {
@@ -3654,7 +3648,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       navDepth: navStack.length,
              queueOpen,
        nowPlayingOpen,
-       miniPlayerHidden,
        eqOpen,
       sleepEndsAt,
       sleepMode,
@@ -3688,7 +3681,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       goBack,
       setQueueOpen,
              setNowPlayingOpen,
-       setMiniPlayerHidden,
        setEqOpen,
       toast,
             playTracks,

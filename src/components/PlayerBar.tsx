@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState } from "react";
 import {
   Play,
   Pause,
@@ -36,8 +36,6 @@ export function PlayerBar() {
     isLiked,
     setQueueOpen,
     setNowPlayingOpen,
-    setMiniPlayerHidden,
-    miniPlayerHidden,
     setEqOpen,
     queue,
     radioSeed,
@@ -54,27 +52,15 @@ export function PlayerBar() {
   const { t } = useI18n();
   const [sleepOpen, setSleepOpen] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
-  const touchStartY = useRef<number | null>(null);
 
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
   const remaining = sleepEndsAt ? Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000)) : null;
 
-  if (miniPlayerHidden) return null;
-
   return (
     <>
-    <footer
-      className={`player-bar ${snap.crossfading ? "is-crossfading" : ""}`}
-      onTouchStart={(e) => { touchStartY.current = e.touches[0]?.clientY ?? null; }}
-      onTouchEnd={(e) => {
-        const start = touchStartY.current;
-        const end = e.changedTouches[0]?.clientY ?? null;
-        if (start !== null && end !== null && end - start > 80) setMiniPlayerHidden(true);
-        touchStartY.current = null;
-      }}
-    >
+    <footer className={`player-bar ${snap.crossfading ? "is-crossfading" : ""}`}>
       <button className="mini-open-overlay" onClick={() => setNowPlayingOpen(true)} aria-label="Open now playing" />
       {settings.visualizer && snap.playing && <Visualizer className="bar-visualizer" bars={48} />}
       <div className="player-left">

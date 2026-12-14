@@ -191,6 +191,7 @@ public class PlaybackService extends android.app.Service {
         PendingIntent playPI = servicePendingIntent(ACTION_PLAY, 1);
         PendingIntent pausePI = servicePendingIntent(ACTION_PAUSE, 2);
         PendingIntent nextPI = servicePendingIntent(ACTION_NEXT, 3);
+        PendingIntent prevPI = servicePendingIntent(ACTION_PREV, 4);
 
         // Choose play vs pause button based on current state (default play).
         boolean playing = mediaSession.getController() != null &&
@@ -205,12 +206,21 @@ public class PlaybackService extends android.app.Service {
                 .setContentIntent(openPI)
                 .setOngoing(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(true)
                 .setStyle(new MediaStyle()
                         .setMediaSession(mediaSession.getSessionToken())
-                        .setShowActionsInCompactView(0, 1));
+                        .setShowActionsInCompactView(0, 1, 2));
 
         if (artworkBitmap != null) b.setLargeIcon(artworkBitmap);
 
+        // A live progress bar under the title, like a media player notification.
+        if (durationMs > 0) {
+            int total = (int) (durationMs / 1000);
+            int done = (int) (Math.max(0, Math.min(positionMs, durationMs)) / 1000);
+            b.setProgress(total, done, false);
+        }
+
+        b.addAction(android.R.drawable.ic_media_previous, "Previous", prevPI);
         if (playing) {
             b.addAction(android.R.drawable.ic_media_pause, "Pause", pausePI);
         } else {

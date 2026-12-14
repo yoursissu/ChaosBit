@@ -20,6 +20,7 @@ import {
 import { useApp, usePlayback } from "../state/store";
 import { useI18n } from "../i18n";
 import { formatTime } from "../lib/utils";
+import { getLastResolveDiagnostic } from "../lib/streams";
 import { Visualizer } from "./Visualizer";
 import { AudioPipeline } from "./AudioPipeline";
 
@@ -57,7 +58,12 @@ export function PlayerBar() {
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
-  const serversBlocked = /blocked by YouTube|own server/i.test(playback.message || "");
+  const resolveDiag = getLastResolveDiagnostic();
+  const diagBlocked =
+    !!currentTrack &&
+    resolveDiag?.trackId === currentTrack.id &&
+    /blocked by YouTube|BLOCKED|own server/i.test(resolveDiag?.error || "");
+  const serversBlocked = /blocked by YouTube|own server/i.test(playback.message || "") || diagBlocked;
   const remaining = sleepEndsAt ? Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000)) : null;
 
   return (

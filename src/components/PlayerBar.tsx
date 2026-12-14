@@ -47,6 +47,7 @@ export function PlayerBar() {
     palette,
     playback,
     retryPlayback,
+    navigate,
   } = useApp();
   const snap = usePlayback();
   const { t } = useI18n();
@@ -56,6 +57,7 @@ export function PlayerBar() {
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
+  const serversBlocked = /blocked by YouTube|own server/i.test(playback.message || "");
   const remaining = sleepEndsAt ? Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000)) : null;
 
   return (
@@ -84,8 +86,13 @@ export function PlayerBar() {
             </span>
           )}
           {playback.state === "error" && currentTrack && (
-            <span className="now-status error" role="alert">
-              Couldn't play this song
+            <span className="now-status error" role="alert" title={playback.message ?? undefined}>
+              {serversBlocked ? "Song servers blocked" : "Couldn't play this song"}
+              {serversBlocked && (
+                <button className="status-retry" onClick={() => navigate({ type: "settings" })}>
+                  Add server
+                </button>
+              )}
               <button className="status-retry" onClick={retryPlayback}>
                 {t("common.retry")}
               </button>

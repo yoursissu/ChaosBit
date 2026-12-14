@@ -79,6 +79,8 @@ export interface Settings {
   qualityMobile: Quality;
   crossfade: number;
   gapless: boolean;
+  /** Warm the next track: "wifi" (default), "always" or "off". */
+  prefetch: "wifi" | "always" | "off";
   speed: number;
   volume: number;
   muted: boolean;

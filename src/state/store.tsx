@@ -32,7 +32,7 @@ import { artistKey as canonArtistKey, splitArtists } from "../lib/artists";
 import { fetchLyrics } from "../lib/lyrics";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
-import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, resolveTrackStream } from "../lib/streams";
+import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, refreshSourceHealth, resolveTrackStream, subscribeResolveStatus } from "../lib/streams";
 import {
   bgStart,
   bgStop,
@@ -92,6 +92,7 @@ export const DEFAULT_SETTINGS: Settings = {
   qualityMobile: "balanced",
   crossfade: 0,
   gapless: true,
+  prefetch: "wifi",
   speed: 1,
   volume: 0.8,
   muted: false,
@@ -901,6 +902,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3200);
   }, []);
 
+  // Honest loading text: the resolver says when servers are slow.
+  useEffect(
+    () =>
+      subscribeResolveStatus((status) => {
+        if (!/still trying/i.test(status.text)) return;
+        setPlayback((p) => (p.state === "loading" ? { ...p, message: status.text } : p));
+      }),
+    []
+  );
+
   useEffect(() => {
     if (!account) return;
     const res = awardSignInXP();
@@ -1055,7 +1066,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * starts instantly. Only one resolve at a time, only for the next track.
    */
   const preResolveNext = useCallback(() => {
+    const prefetch = stateRef.current.settings.prefetch ?? "wifi";
     if (!stateRef.current.settings.gapless) return;
+    if (prefetch === "off") return;
+    if (prefetch === "wifi" && stateRef.current.network.kind === "cellular") return;
     if (tierRef.current === "saver") return;
     const { queue: q, index: i, settings } = stateRef.current;
     if (!q.length) return;
@@ -1275,7 +1289,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         } catch (firstErr) {
           clearStreamCache(track.id);
-          if (!force) {
+          const rawFirst = firstErr instanceof Error ? firstErr.message : "";
+          // A server wall or an unreachable network will not change on a second
+          // try; show the honest error at once instead of another long wait.
+          const walled = /blocked by YouTube|servers are unreachable/i.test(rawFirst);
+          if (!force && !walled) {
             setPlayback({ state: "loading", message: "Trying another source…", trackId: track.id });
             try {
               await tryPlayStream(true);
@@ -1345,7 +1363,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!track) return;
     clearStreamCache(track.id);
     clearInstanceHealth();
-    void playResolved(track, true);
+    // Re-check the sources first, then resolve with caches and cooldowns off.
+    void refreshSourceHealth()
+      .catch(() => undefined)
+      .then(() => playResolved(track, true));
   }, [playResolved]);
 
   const startAt = useCallback(
@@ -2964,6 +2985,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // One health check on app start, so the ranked source list is fresh
+  // without a background timer.
+  useEffect(() => {
+    void refreshSourceHealth().catch(() => undefined);
+  }, []);
+
   // keep the unified playback snapshot in sync with the audio engine
   useEffect(() => {
     const unsub = engine.subscribe(() => {
@@ -2982,7 +3009,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const playing = engine.getSnapshot().playing;
       if (playing !== last) {
         last = playing;
-        if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+        if ("mediaSession" in navigator) {
+          const hasTrack = !!stateRef.current.queue[stateRef.current.index];
+          navigator.mediaSession.playbackState = !hasTrack ? "none" : playing ? "playing" : "paused";
+        }
       }
     });
     const timer = window.setInterval(() => {
@@ -3024,56 +3054,95 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [downloadTrack]);
 
-  // lock-screen / hardware media controls
+  // Lock-screen / hardware media controls. A full media session keeps the
+  // browser audio element playing when the screen is off or the tab is hidden,
+  // and gives the system a title, artwork, progress bar and working buttons.
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
     const t = currentTrack;
     if (t) {
-      navigator.mediaSession.metadata = new MediaMetadata({
+      const sizes = ["96x96", "128x128", "192x192", "256x256", "384x384", "512x512"];
+      session.metadata = new MediaMetadata({
         title: t.title,
         artist: t.artist,
         album: t.album,
         artwork: t.artwork
-          ? [
-              { src: t.artwork, sizes: "300x300", type: "image/jpeg" },
-              { src: t.artwork, sizes: "600x600", type: "image/jpeg" },
-            ]
+          ? sizes.map((size) => ({ src: t.artwork as string, sizes: size, type: "image/jpeg" }))
           : [],
       });
+    } else {
+      session.metadata = null;
     }
-    try {
-      navigator.mediaSession.setActionHandler("play", () => {
-        engine.playCurrent();
-      });
-      navigator.mediaSession.setActionHandler("pause", () => {
-        engine.pause();
-      });
-      navigator.mediaSession.setActionHandler("nexttrack", () => next());
-      navigator.mediaSession.setActionHandler("previoustrack", () => prev());
-      navigator.mediaSession.setActionHandler("seekto", (d) => {
-        if (d.seekTime != null) {
-          engine.seek(d.seekTime);
-          const tr = currentTrack;
-          if (tr) {
-            const snap = engine.getSnapshot();
-            void bgUpdate({
-              title: tr.title,
-              artist: tr.artist,
-              album: tr.album,
-              artworkUrl: tr.artwork,
-              playing: snap.playing,
-              position: d.seekTime,
-              duration: tr.duration || snap.duration,
-            });
-          }
-        }
-      });
-      navigator.mediaSession.setActionHandler("seekbackward", (d) => engine.nudge(-(d.seekOffset ?? 10)));
-      navigator.mediaSession.setActionHandler("seekforward", (d) => engine.nudge(d.seekOffset ?? 10));
-    } catch {
-      /* unsupported action */
-    }
+
+    // Each action is set on its own: one unsupported action must not stop the others.
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        session.setActionHandler(action, handler);
+      } catch {
+        /* unsupported action */
+      }
+    };
+    const seekTo = (time: number) => {
+      engine.seek(Math.max(0, time));
+      const tr = stateRef.current.queue[stateRef.current.index];
+      if (tr) {
+        const snap = engine.getSnapshot();
+        void bgUpdate({
+          title: tr.title,
+          artist: tr.artist,
+          album: tr.album,
+          artworkUrl: tr.artwork,
+          playing: snap.playing,
+          position: Math.max(0, time),
+          duration: tr.duration || snap.duration,
+        });
+      }
+    };
+
+    set("play", () => engine.playCurrent());
+    set("pause", () => engine.pause());
+    set("stop", () => { engine.pause(); engine.seek(0); });
+    set("nexttrack", () => next());
+    set("previoustrack", () => prev());
+    set("seekto", (d) => { if (d.seekTime != null) seekTo(d.seekTime); });
+    set("seekbackward", (d) => engine.nudge(-(d.seekOffset ?? 10)));
+    set("seekforward", (d) => engine.nudge(d.seekOffset ?? 10));
+
+    if (!t) session.playbackState = "none";
+    else session.playbackState = engine.getSnapshot().playing ? "playing" : "paused";
   }, [currentTrack?.id, next, prev]);
+
+  // Keep the system progress bar in step with the song. Without this the
+  // lock-screen slider stays at 0, and some systems drop the media session.
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    if (typeof session.setPositionState !== "function") return;
+    let lastPush = 0;
+    const push = () => {
+      const snap = engine.getSnapshot();
+      const tr = stateRef.current.queue[stateRef.current.index];
+      const duration = snap.duration || tr?.duration || 0;
+      if (!tr || !Number.isFinite(duration) || duration <= 0) return;
+      const position = Math.min(Math.max(0, snap.time || 0), duration);
+      try {
+        session.setPositionState({ duration, playbackRate: 1, position });
+      } catch {
+        /* invalid state, try again on the next tick */
+      }
+    };
+    push();
+    const unsub = engine.subscribe(() => {
+      const now = performance.now();
+      if (now - lastPush < 900) return;
+      lastPush = now;
+      push();
+    });
+    return () => {
+      if (typeof unsub === "function") (unsub as () => void)();
+    };
+  }, [currentTrack?.id]);
 
   // dynamic artwork-driven theming
   useEffect(() => {

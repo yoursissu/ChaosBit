@@ -24,6 +24,32 @@ export interface TrackStream {
   source: "piped";
 }
 
+/** Why a resolve or playback attempt failed. UI actions use this, not text. */
+export type FailureReason = "blocked" | "unreachable" | "no-match" | "no-stream" | "playback-error";
+
+/** Where a source attempt failed, classified at the source layer. */
+export type FailureCategory = "auth-wall" | "http-5xx" | "network" | "timeout" | "bad-data";
+
+/** Error that carries a structured failure reason across module boundaries. */
+export class PlaybackFailure extends Error {
+  reason: FailureReason;
+  category?: FailureCategory;
+  serversTried?: number;
+  serversBlocked?: number;
+  constructor(
+    reason: FailureReason,
+    message: string,
+    opts?: { category?: FailureCategory; serversTried?: number; serversBlocked?: number }
+  ) {
+    super(message);
+    this.name = "PlaybackFailure";
+    this.reason = reason;
+    this.category = opts?.category;
+    this.serversTried = opts?.serversTried;
+    this.serversBlocked = opts?.serversBlocked;
+  }
+}
+
 export interface ResolveAttempt {
   stage: string;
   instance: string;
@@ -32,6 +58,8 @@ export interface ResolveAttempt {
   ok: boolean;
   at: number;
   ms?: number;
+  /** Source-layer failure category. Missing on old records. */
+  category?: FailureCategory;
 }
 
 export interface ResolveDiagnostic {
@@ -49,6 +77,14 @@ export interface ResolveDiagnostic {
   streamUrl?: string;
   attempts: ResolveAttempt[];
   error?: string;
+  /** Structured reason for the failure, set when error is present. */
+  reason?: FailureReason;
+  /** Representative source-layer category for the failure. */
+  category?: FailureCategory;
+  /** Unique servers tried during the last attempt. */
+  serversTried?: number;
+  /** Unique servers that failed with an auth wall. */
+  serversBlocked?: number;
   /** Matched candidates tried at the streams stage, best first. */
   candidates?: { videoId: string; title: string; score: number }[];
   /** Score of the candidate that served the stream. */

@@ -1,11 +1,24 @@
 import type { Quality, Track } from "../../types";
 import type {
+  FailureCategory,
   MusicSource,
   ResolveDiagnostic,
   SearchCandidate,
   SourceHealth,
   TrackStream,
 } from "./types";
+import { PlaybackFailure } from "./types";
+import {
+  appendPlaybackAttempt,
+  classifyFailureCategory,
+  clearServerWall,
+  formatPlaybackErrorDetail,
+  hostOfUrl,
+  nextDayStats,
+  normalizeDayStats,
+  scrubDiagnostic,
+  type DayStats,
+} from "./failure";
 import { scoreMatch } from "./matching";
 
 const SEARCH_TIMEOUT_MS = 4000;
@@ -30,6 +43,9 @@ const PIPED_LIST_KEY = "chaosbit:piped:instances:v2";
 const RESOLVE_DIAG_KEY = "chaosbit:playback:resolve-diag:v2";
 const RESOLVE_DIAG_HISTORY_KEY = "chaosbit:playback:resolve-diag-history:v1";
 const HEALTH_EVENTS_KEY = "chaosbit:stream-health:events:v1";
+const DAY_STATS_KEY = "chaosbit:stream-health:day:v1";
+const SIMULATE_BLOCKED_KEY = "chaosbit:dev:simulate-blocked";
+const SIMULATE_UNREACHABLE_KEY = "chaosbit:dev:simulate-unreachable";
 const LAST_VIDEO_KEY = "chaosbit:piped:last-video";
 
 export const PIPED_INSTANCES = [
@@ -167,6 +183,7 @@ export function setCustomPipedInstance(url: string): boolean {
     } catch {
       /* ignore */
     }
+    clearServerWall();
     return true;
   }
   if (!/^https?:\/\//i.test(trimmed)) return false;
@@ -175,7 +192,57 @@ export function setCustomPipedInstance(url: string): boolean {
   } catch {
     /* ignore */
   }
+  clearServerWall();
   return true;
+}
+
+/** Dev-only switch that forces the blocked path for local checks. */
+function devMode(): boolean {
+  try {
+    return !!import.meta.env?.DEV;
+  } catch {
+    return false;
+  }
+}
+
+export function isSimulateBlocked(): boolean {
+  if (!devMode()) return false;
+  try {
+    return localStorage.getItem(SIMULATE_BLOCKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setSimulateBlocked(on: boolean): void {
+  if (!devMode()) return;
+  try {
+    if (on) localStorage.setItem(SIMULATE_BLOCKED_KEY, "1");
+    else localStorage.removeItem(SIMULATE_BLOCKED_KEY);
+  } catch {
+    /* ignore */
+  }
+  clearServerWall();
+}
+
+export function isSimulateUnreachable(): boolean {
+  if (!devMode()) return false;
+  try {
+    return localStorage.getItem(SIMULATE_UNREACHABLE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setSimulateUnreachable(on: boolean): void {
+  if (!devMode()) return;
+  try {
+    if (on) localStorage.setItem(SIMULATE_UNREACHABLE_KEY, "1");
+    else localStorage.removeItem(SIMULATE_UNREACHABLE_KEY);
+  } catch {
+    /* ignore */
+  }
+  clearServerWall();
 }
 
 export function pipedInstances(): string[] {
@@ -446,6 +513,17 @@ async function firstHit<T>(tasks: Array<() => Promise<T | null>>): Promise<T | n
 
 class HttpError extends Error {
   status?: number;
+  category?: FailureCategory;
+}
+
+function categoryOfError(err: unknown): FailureCategory {
+  const httpErr = err as HttpError;
+  if (httpErr?.category) return httpErr.category;
+  return classifyFailureCategory({
+    status: httpErr?.status,
+    message: httpErr?.message ?? String(err ?? ""),
+    network: err instanceof TypeError,
+  });
 }
 
 async function fetchJson(
@@ -488,7 +566,9 @@ async function fetchJson(
   } catch (err) {
     if (external?.aborted) throw new RaceAbort();
     if (err instanceof Error && err.name === "AbortError" && timedOut) {
-      throw new HttpError("Request timed out");
+      const timeout = new HttpError("Request timed out");
+      timeout.category = "timeout";
+      throw timeout;
     }
     throw err;
   } finally {
@@ -502,11 +582,35 @@ async function fetchJson(
 let currentDiagnostic: ResolveDiagnostic | null = readJson<ResolveDiagnostic | null>(RESOLVE_DIAG_KEY, null);
 let diagnosticHistory: ResolveDiagnostic[] = readJson<ResolveDiagnostic[]>(RESOLVE_DIAG_HISTORY_KEY, []);
 
-function saveDiagnostic(diag: ResolveDiagnostic): void {
-  currentDiagnostic = diag;
-  writeJson(RESOLVE_DIAG_KEY, diag);
-  diagnosticHistory = [diag, ...diagnosticHistory].slice(0, 5);
+function updateCurrentDiagnostic(diag: ResolveDiagnostic): void {
+  const safe = scrubDiagnostic(diag);
+  currentDiagnostic = safe;
+  writeJson(RESOLVE_DIAG_KEY, safe);
+  const idx = diagnosticHistory.findIndex((d) => d.trackId === safe.trackId && d.startedAt === safe.startedAt);
+  if (idx >= 0) diagnosticHistory[idx] = safe;
+  else diagnosticHistory = [safe, ...diagnosticHistory].slice(0, 5);
   writeJson(RESOLVE_DIAG_HISTORY_KEY, diagnosticHistory);
+}
+
+function saveDiagnostic(diag: ResolveDiagnostic): void {
+  const safe = scrubDiagnostic(diag);
+  currentDiagnostic = safe;
+  writeJson(RESOLVE_DIAG_KEY, safe);
+  diagnosticHistory = [
+    safe,
+    ...diagnosticHistory.filter((d) => !(d.trackId === safe.trackId && d.startedAt === safe.startedAt)),
+  ].slice(0, 5);
+  writeJson(RESOLVE_DIAG_HISTORY_KEY, diagnosticHistory);
+}
+
+export function getDayStats(): DayStats {
+  const stored = readJson<DayStats | null>(DAY_STATS_KEY, null);
+  return normalizeDayStats(stored);
+}
+
+export function recordDayOutcome(ok: boolean): void {
+  const stored = readJson<DayStats | null>(DAY_STATS_KEY, null);
+  writeJson(DAY_STATS_KEY, nextDayStats(stored, ok));
 }
 
 export function getLastPlaybackDiagnostic(): ResolveDiagnostic | null {
@@ -556,7 +660,7 @@ export async function searchPipedCandidates(
     setHealth(instance, "search", true, { status, ms });
 
     if (!items.length) {
-      diag.attempts.push({ stage: "search", instance, status, error: "no results", ok: false, at: Date.now(), ms });
+      diag.attempts.push({ stage: "search", instance, status, error: "no results", ok: false, at: Date.now(), ms, category: "bad-data" });
       return [];
     }
 
@@ -590,6 +694,7 @@ export async function searchPipedCandidates(
       error: top.length ? undefined : `no strict match in ${items.length} results`,
       at: Date.now(),
       ms,
+      category: top.length ? undefined : "bad-data",
     });
     return top;
   } catch (err) {
@@ -605,6 +710,7 @@ export async function searchPipedCandidates(
       ok: false,
       at: Date.now(),
       ms,
+      category: categoryOfError(err),
     });
     return [];
   }
@@ -702,7 +808,7 @@ async function streamFromPiped(
 
     if (!audioOnly.length) {
       setHealth(instance, "streams", false, { status, error: "No audio-only stream", ms });
-      diag.attempts.push({ stage: "streams", instance, status, error: "No audio-only stream", ok: false, at: Date.now(), ms });
+      diag.attempts.push({ stage: "streams", instance, status, error: "No audio-only stream", ok: false, at: Date.now(), ms, category: "bad-data" });
       throw new HttpError("No audio-only stream was returned");
     }
 
@@ -710,7 +816,7 @@ async function streamFromPiped(
     // Wrong length means the wrong video. This is not the instance's fault.
     if (duration > 0 && duration < 60 && track.duration >= 60) {
       const msg = `Short sample (${duration}s), not the full song`;
-      diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now(), ms });
+      diag.attempts.push({ stage: "streams", instance, status, error: msg, ok: false, at: Date.now(), ms, category: "bad-data" });
       throw new HttpError(msg);
     }
     if (track.duration && track.duration >= 60 && duration > 0) {
@@ -752,6 +858,7 @@ async function streamFromPiped(
         error: httpErr.message,
         ok: false,
         at: Date.now(),
+        category: categoryOfError(err),
       });
     }
     throw err;
@@ -769,18 +876,24 @@ export function clearStreamCache(trackId?: string): void {
   forgetPersistedStreams(trackId);
 }
 
-export function recordPlaybackError(url: string, mimeType?: string, code?: number): void {
+export function recordPlaybackError(
+  url: string,
+  mimeType?: string,
+  code?: number,
+  track?: Track
+): void {
   try {
-    let host = url;
-    try {
-      host = new URL(url).host;
-    } catch {
-      /* keep url */
-    }
-    const detail = `playback failed: host=${host} mime=${mimeType ?? "?"} code=${code ?? "?"} url=${url}`;
-    if (currentDiagnostic) {
-      currentDiagnostic.error = detail;
-      saveDiagnostic(currentDiagnostic);
+    const host = hostOfUrl(url);
+    const detail = formatPlaybackErrorDetail(url, mimeType, code);
+    recordDayOutcome(false);
+    const matching = currentDiagnostic && (!track || currentDiagnostic.trackId === track.id) ? currentDiagnostic : null;
+    if (matching) {
+      updateCurrentDiagnostic(appendPlaybackAttempt(matching, detail, host));
+    } else if (track) {
+      const diag = newDiagnostic(track);
+      diag.source = "none";
+      diag.finishedAt = Date.now();
+      updateCurrentDiagnostic(appendPlaybackAttempt(diag, detail, host));
     }
   } catch {
     /* ignore */
@@ -934,7 +1047,7 @@ export function createPipedSource(
     resolve: async (track, quality, videoId, diag, signal) => {
       const d = diag ?? newDiagnostic(track);
       const vid = videoId ?? (await searchPiped(instance, track, d, signal));
-      if (!vid) throw new Error("NO_MATCH");
+      if (!vid) throw new PlaybackFailure("no-match", "NO_MATCH", { category: "bad-data" });
       return streamFromPiped(instance, vid, track, d, quality, signal);
     },
   };

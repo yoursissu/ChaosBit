@@ -1,6 +1,6 @@
 import type { Track } from "../types";
 import type { Settings } from "../types";
-import { resolveTrackStream } from "./streams";
+import { PlaybackFailure, resolveTrackStream } from "./streams";
 import {
   putQueueItem,
   deleteQueueItem,
@@ -342,16 +342,24 @@ export class DownloadManager {
         this.notify();
         return;
       }
-      const reason = /network|fetch|failed/i.test(err?.message || "") ? "Network lost" : err?.message || "Download failed";
-      // stream resolve specific
-      if (!trackResolved(item.track) && /resolve|source blocked/i.test(err?.message || "")) {
+      const failure = err instanceof PlaybackFailure ? err : null;
+      const resolveFailed =
+        !!failure &&
+        (failure.reason === "blocked" ||
+          failure.reason === "unreachable" ||
+          failure.reason === "no-match" ||
+          failure.reason === "no-stream");
+      const reason =
+        failure?.category === "network" || /network|fetch|failed/i.test(err?.message || "")
+          ? "Network lost"
+          : err?.message || "Download failed";
+      if (!trackResolved(item.track) && resolveFailed) {
         item.error = "Could not resolve stream";
       } else {
         item.error = reason === "Network lost" ? "Network lost" : reason;
       }
       if (item.error === "Network lost" && err?.message) item.error = "Network lost";
-      // ensure specific message for resolve failures
-      if ((err?.message || "").includes("source blocked")) item.error = "Could not resolve stream";
+      if (resolveFailed) item.error = "Could not resolve stream";
       item.status = "failed";
       this.persist(item);
       this.notify();

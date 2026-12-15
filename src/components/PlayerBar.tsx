@@ -20,9 +20,10 @@ import {
 import { useApp, usePlayback } from "../state/store";
 import { useI18n } from "../i18n";
 import { formatTime } from "../lib/utils";
-import { getLastResolveDiagnostic } from "../lib/streams";
+import { getCustomPipedInstance } from "../lib/streams";
 import { Visualizer } from "./Visualizer";
 import { AudioPipeline } from "./AudioPipeline";
+import { requestMyServerScroll } from "./MyServerField";
 
 export function PlayerBar() {
   const {
@@ -58,12 +59,24 @@ export function PlayerBar() {
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
-  const resolveDiag = getLastResolveDiagnostic();
-  const diagBlocked =
-    !!currentTrack &&
-    resolveDiag?.trackId === currentTrack.id &&
-    /blocked by YouTube|BLOCKED|own server/i.test(resolveDiag?.error || "");
-  const serversBlocked = /blocked by YouTube|own server/i.test(playback.message || "") || diagBlocked;
+  const ownServer = !!getCustomPipedInstance();
+  const isBlocked = playback.reason === "blocked";
+  const isUnreachable = playback.reason === "unreachable";
+  const showServerAction = isBlocked || isUnreachable;
+  const errorLabel = isBlocked
+    ? ownServer
+      ? t("player.error.ownServerBlocked")
+      : t("player.error.blocked")
+    : isUnreachable
+      ? ownServer
+        ? t("player.error.ownServerUnreachable")
+        : t("player.error.unreachable")
+      : t("player.error.generic");
+  const serverActionLabel = ownServer ? t("player.action.checkServer") : t("player.action.addServer");
+  const serverCounts = showServerAction
+    ? `${playback.serversTried ?? 0} ${t("player.serversTried")} · ${playback.serversBlocked ?? 0} ${t("player.serversBlocked")}`
+    : "";
+  const errorTitle = showServerAction ? `${errorLabel} · ${serverCounts}` : playback.message ?? undefined;
   const remaining = sleepEndsAt ? Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000)) : null;
 
   return (
@@ -88,15 +101,21 @@ export function PlayerBar() {
           <span className="now-artist">{currentTrack?.artist ?? t("player.pickTrack")}</span>
           {playback.state === "loading" && currentTrack && (
             <span className="now-status loading" role="status">
-              {playback.message || "Loading full song…"}
+              {playback.message || t("player.loadingFull")}
             </span>
           )}
           {playback.state === "error" && currentTrack && (
-            <span className="now-status error" role="alert" title={playback.message ?? undefined}>
-              {serversBlocked ? "Song servers blocked" : "Couldn't play this song"}
-              {serversBlocked && (
-                <button className="status-retry" onClick={() => navigate({ type: "settings" })}>
-                  Add server
+            <span className="now-status error" role="alert" title={errorTitle}>
+              {errorLabel}
+              {showServerAction && (
+                <button
+                  className="status-retry"
+                  onClick={() => {
+                    requestMyServerScroll();
+                    navigate({ type: "settings" });
+                  }}
+                >
+                  {serverActionLabel}
                 </button>
               )}
               <button className="status-retry" onClick={retryPlayback}>

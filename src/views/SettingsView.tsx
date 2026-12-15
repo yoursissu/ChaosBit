@@ -52,7 +52,7 @@ import { isOwner } from "../lib/owner";
 import { pushSupported, pushPermission, pushOptIn, setPushOptIn, subscribePush, unsubscribePush, pushServerAvailable, mutedArtists, unmuteArtist } from "../lib/push";
 import { networkLabel } from "../lib/network";
 import { setScrobbleConfig, scrobbleConfigured } from "../lib/scrobble";
-import { getInstanceHealth, getLastResolveDiagnostic, getResolveDiagnosticHistory } from "../lib/streams";
+import { getInstanceHealth, getLastResolveDiagnostic, getResolveDiagnosticHistory, isSimulateBlocked, isSimulateUnreachable, scrubDiagnostic, scrubDiagnostics, setSimulateBlocked, setSimulateUnreachable } from "../lib/streams";
 import { installedVersion } from "../lib/updates";
 import { redirectUrl } from "../lib/auth";
 import type { Quality } from "../types";
@@ -240,6 +240,8 @@ export function SettingsView() {
   const { canInstall, installed, promptInstall } = useInstallPrompt();
   const [pushServer, setPushServer] = useState<boolean | null>(null);
   const [version, setVersion] = useState("");
+  const [simBlocked, setSimBlocked] = useState(() => isSimulateBlocked());
+  const [simUnreachable, setSimUnreachable] = useState(() => isSimulateUnreachable());
   const [pushBusy, setPushBusy] = useState(false);
   const [muted, setMuted] = useState<string[]>(() => mutedArtists());
   const [pendingImport, setPendingImport] = useState<LibrarySnapshot | null>(null);
@@ -1093,7 +1095,7 @@ export function SettingsView() {
           <pre className="set-pre">
             {(() => {
               const d = getLastResolveDiagnostic();
-              return d ? JSON.stringify(d, null, 2) : "";
+              return d ? JSON.stringify(scrubDiagnostic(d), null, 2) : "";
             })()}
           </pre>
           <div className="row-actions set-actions">
@@ -1105,7 +1107,7 @@ export function SettingsView() {
                   toast("No diagnostic to copy");
                   return;
                 }
-                void navigator.clipboard?.writeText(JSON.stringify(d, null, 2)).then(
+                void navigator.clipboard?.writeText(JSON.stringify(scrubDiagnostic(d), null, 2)).then(
                   () => toast("Diagnostics copied"),
                   () => toast("Could not copy")
                 );
@@ -1117,7 +1119,7 @@ export function SettingsView() {
             <button
               className="pill-btn"
               onClick={async () => {
-                const history = getResolveDiagnosticHistory();
+                const history = scrubDiagnostics(getResolveDiagnosticHistory());
                 if (!history.length) {
                   toast("No diagnostic to share");
                   return;
@@ -1149,9 +1151,12 @@ export function SettingsView() {
                     );
                   }
                   for (const a of d.attempts) {
-                    const status = a.ok ? "ok" : `FAILED${a.status ? " " + a.status : ""}${a.error ? ": " + a.error : ""}`;
+                    const status = a.ok
+                      ? "ok"
+                      : `FAILED${a.status ? " " + a.status : ""}${a.category ? " " + a.category : ""}${a.error ? ": " + a.error : ""}`;
                     lines.push(`   ${a.stage} ${hostOf(a.instance)} — ${status}${a.ms ? ` (${a.ms}ms)` : ""}`);
                   }
+                  lines.push(`   reason: ${d.reason ?? "unknown"}${d.category ? ` (${d.category})` : ""}`);
                   if (d.error) lines.push(`   error: ${d.error}`);
                   lines.push("");
                 });
@@ -1179,6 +1184,40 @@ export function SettingsView() {
             </button>
           </div>
         </Row>
+        {import.meta.env.DEV && (
+          <>
+            <Row
+              icon={Bug}
+              title="Simulate blocked servers"
+              sub="Dev only. Forces the blocked playback bar without a network."
+              right={
+                <SwitchToggle
+                  label="Simulate blocked servers"
+                  checked={simBlocked}
+                  onChange={(v) => {
+                    setSimBlocked(v);
+                    setSimulateBlocked(v);
+                  }}
+                />
+              }
+            />
+            <Row
+              icon={Bug}
+              title="Simulate unreachable servers"
+              sub="Dev only. Forces the unreachable playback bar without a network."
+              right={
+                <SwitchToggle
+                  label="Simulate unreachable servers"
+                  checked={simUnreachable}
+                  onChange={(v) => {
+                    setSimUnreachable(v);
+                    setSimulateUnreachable(v);
+                  }}
+                />
+              }
+            />
+          </>
+        )}
       </Section>
 
       <Section title="Accessibility" icon={Accessibility}>

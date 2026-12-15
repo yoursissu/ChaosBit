@@ -5,12 +5,14 @@ import { MyServerField } from "../components/MyServerField";
 import { isOwner } from "../lib/owner";
 import {
   getInstanceHealth,
+  getDayStats,
   clearInstanceHealth,
   checkAllHosts,
   listSources,
   refreshSourceHealth,
   lastServedSource,
   getResolveDiagnosticHistory,
+  scrubDiagnostics,
 } from "../lib/streams";
 import type { InstanceHealth, InstanceStatus } from "../lib/streams";
 import { installedVersion } from "../lib/updates";
@@ -122,6 +124,7 @@ export function StreamHealthView() {
 
   const share = async () => {
     if (!history.length) { toast("No diagnostic to share"); return; }
+    const report = scrubDiagnostics(history);
     const version = await installedVersion();
     const lines: string[] = [];
     lines.push(`ChaosBit diagnostics — v${version} — ${new Date().toLocaleString()}`);
@@ -130,15 +133,18 @@ export function StreamHealthView() {
     const webview = /wv\)/i.test(ua) || /WebView/i.test(ua) ? "WebView" : "Browser";
     lines.push(`Device: ${os} (${webview}) · Network: ${networkLabel(network)} · Quality: ${audioTier}`);
     lines.push("");
-    history.forEach((d, idx) => {
+    report.forEach((d, idx) => {
       lines.push(`${idx + 1}) ${d.title} — ${d.artist} · ${new Date(d.startedAt).toLocaleTimeString()} · source: ${d.source}${d.videoId ? " · video " + d.videoId : ""}`);
       if (d.itag || d.mimeType || d.bitrate) {
         lines.push(`   ${[d.itag ? "itag " + d.itag : "", d.mimeType || "", d.bitrate ? d.bitrate + " kbps" : ""].filter(Boolean).join(" · ")}`);
       }
       for (const a of d.attempts) {
-        const status = a.ok ? "ok" : `FAILED${a.status ? " " + a.status : ""}${a.error ? ": " + a.error : ""}`;
+        const status = a.ok
+          ? "ok"
+          : `FAILED${a.status ? " " + a.status : ""}${a.category ? " " + a.category : ""}${a.error ? ": " + a.error : ""}`;
         lines.push(`   ${a.stage} ${hostOf(a.instance)} — ${status}${a.ms ? ` (${a.ms}ms)` : ""}`);
       }
+      lines.push(`   reason: ${d.reason ?? "unknown"}${d.category ? ` (${d.category})` : ""}`);
       if (d.error) lines.push(`   error: ${d.error}`);
       lines.push("");
     });
@@ -162,10 +168,14 @@ export function StreamHealthView() {
     }
   };
 
-  const attempted = history.length;
-  const succeeded = history.filter((d) => d.source !== "none" && !d.error).length;
-  const failed = attempted - succeeded;
+  const day = getDayStats();
+  const attempted = day.attempts;
+  const succeeded = day.success;
+  const failed = day.fail;
   const rate = attempted ? Math.round((succeeded / attempted) * 100) : null;
+  const failures = history.filter(
+    (d) => d.source === "none" || d.error || (d.attempts ?? []).some((a) => a.stage === "playback" && !a.ok)
+  );
 
   return (
     <div className="view">
@@ -253,24 +263,21 @@ export function StreamHealthView() {
 
       <section className="settings-card">
         <h2>Recent failures</h2>
-        {history.filter((d) => d.source === "none" || d.error).length === 0 ? (
+        {failures.length === 0 ? (
           <div className="empty-state">No failures recorded.</div>
         ) : (
           <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 12 }}>
-            {history
-              .filter((d) => d.source === "none" || d.error)
-              .slice(0, 10)
-              .map((d) => {
-                const attempt = (d.attempts || []).find((a) => !a.ok);
-                return (
-                  <li key={d.startedAt} style={{ padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
-                    <div>{d.title} — {d.artist}</div>
-                    <div style={{ opacity: 0.7 }}>
-                      {new Date(d.startedAt).toLocaleString()} · {attempt ? `${attempt.stage} ${hostOf(attempt.instance)}` : "unknown host"} · {attempt?.error || d.error || "failed"}
-                    </div>
-                  </li>
-                );
-              })}
+            {failures.slice(0, 10).map((d) => {
+              const attempt = (d.attempts || []).find((a) => !a.ok);
+              return (
+                <li key={d.startedAt} style={{ padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+                  <div>{d.title} — {d.artist}</div>
+                  <div style={{ opacity: 0.7 }}>
+                    {new Date(d.startedAt).toLocaleString()} · {attempt ? `${attempt.stage} ${hostOf(attempt.instance)}${attempt.category ? ` (${attempt.category})` : ""}` : "unknown host"} · {attempt?.error || d.error || d.reason || "failed"}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

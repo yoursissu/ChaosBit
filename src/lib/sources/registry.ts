@@ -1,5 +1,13 @@
 import type { Quality, Track } from "../../types";
-import type { MusicSource, SearchCandidate, TrackStream } from "./types";
+import type { FailureCategory, FailureReason, MusicSource, ResolveAttempt, SearchCandidate, TrackStream } from "./types";
+import { PlaybackFailure } from "./types";
+import {
+  clearServerWall,
+  getServerWall,
+  pickFailureCategory,
+  reasonFromAttemptCategories,
+  rememberServerWall,
+} from "./failure";
 import {
   cachedStream,
   cachedVideoId,
@@ -17,6 +25,9 @@ import {
   saveVideoId,
   getPipedInstanceList,
   getResolveDiagnosticHistory as getResolveDiagnosticHistorySafe,
+  isSimulateBlocked,
+  isSimulateUnreachable,
+  recordDayOutcome,
 } from "./pipedSource";
 
 /** Hard stop for one tap-to-sound run. */
@@ -82,6 +93,14 @@ function streamsHealthy(instance: string): boolean {
 
 function streamsBlocked(instance: string): boolean {
   return getHealth(instance).streams.ok === false;
+}
+
+function uniqueInstances(attempts: ResolveAttempt[], predicate?: (a: ResolveAttempt) => boolean): number {
+  const set = new Set<string>();
+  for (const a of attempts) {
+    if (!predicate || predicate(a)) set.add(a.instance);
+  }
+  return set.size;
 }
 
 /**
@@ -272,12 +291,32 @@ async function resolveInner(track: Track, force: boolean, quality?: Quality): Pr
   const startedAt = Date.now();
   const controller = new AbortController();
   let settled = false;
+  let wallFromCache = false;
   const budgetTimer = setTimeout(() => controller.abort(), TOTAL_BUDGET_MS);
   const slowTimer = setTimeout(() => {
     if (!controller.signal.aborted && !settled) emitStatus(track.id, "Servers busy, still trying…");
   }, SLOW_AFTER_MS);
 
   try {
+    if (isSimulateBlocked() || isSimulateUnreachable()) {
+      const blockedMode = isSimulateBlocked();
+      const category: FailureCategory = blockedMode ? "auth-wall" : "http-5xx";
+      diag.attempts.push({
+        stage: "streams",
+        instance: "simulated",
+        status: blockedMode ? 403 : 503,
+        error: blockedMode ? "Simulated blocked wall" : "Simulated unreachable server",
+        ok: false,
+        at: Date.now(),
+        category,
+      });
+      throw new PlaybackFailure(blockedMode ? "blocked" : "unreachable", blockedMode ? "BLOCKED" : "UNREACHABLE", {
+        category,
+        serversTried: 1,
+        serversBlocked: blockedMode ? 1 : 0,
+      });
+    }
+
     if (!force) {
       const cached = cachedStream(track.id, quality);
       if (cached) {
@@ -291,9 +330,25 @@ async function resolveInner(track: Track, force: boolean, quality?: Quality): Pr
         diag.streamUrl = cached.stream.url;
         diag.servedBy = cached.stream.instance;
         diag.servedBySource = cached.stream.instance;
+        clearServerWall();
+        recordDayOutcome(true);
         saveDiagnostic(diag);
         settled = true;
         return cached.stream;
+      }
+    }
+
+    // Fast-fail: a recent wall on all public sources, with no own server.
+    if (!force && !getCustomPipedInstance()) {
+      const wall = getServerWall();
+      if (wall) {
+        wallFromCache = true;
+        diag.attempts = wall.attempts.map((a) => ({ ...a }));
+        throw new PlaybackFailure("blocked", "BLOCKED", {
+          category: wall.category,
+          serversTried: wall.serversTried,
+          serversBlocked: wall.serversBlocked,
+        });
       }
     }
 
@@ -350,12 +405,23 @@ async function resolveInner(track: Track, force: boolean, quality?: Quality): Pr
     diag.candidates = top.map((c) => ({ videoId: c.videoId, title: c.title, score: c.score }));
 
     if (!top.length) {
-      const searchAttempts = diag.attempts.filter((a) => a.stage === "search");
-      const allBlocked =
-        searchAttempts.length > 0 &&
-        searchAttempts.every((a) => /LOGIN_REQUIRED|blocked|HTTP 5\d\d/i.test(a.error || ""));
-      if (allBlocked) throw new Error("BLOCKED");
-      throw new Error("NO_MATCH");
+      const searchFailures = diag.attempts.filter((a) => a.stage === "search" && !a.ok);
+      const categories = searchFailures.map((a) => a.category);
+      const searchReason = reasonFromAttemptCategories(categories);
+      const serversTried = uniqueInstances(searchFailures);
+      const serversBlocked = uniqueInstances(searchFailures, (a) => a.category === "auth-wall");
+      if (searchReason === "blocked" || searchReason === "unreachable") {
+        throw new PlaybackFailure(searchReason, searchReason === "blocked" ? "BLOCKED" : "UNREACHABLE", {
+          category: pickFailureCategory(categories, searchReason),
+          serversTried,
+          serversBlocked,
+        });
+      }
+      throw new PlaybackFailure("no-match", "NO_MATCH", {
+        category: "bad-data",
+        serversTried,
+        serversBlocked,
+      });
     }
 
     const { primary, fallback } = streamGroups(sources, force);
@@ -384,6 +450,8 @@ async function resolveInner(track: Track, force: boolean, quality?: Quality): Pr
       diag.servedBySource = stream.instance;
       diag.matchScore = candidate.score;
       diag.matchReasons = candidate.reasons;
+      clearServerWall();
+      recordDayOutcome(true);
       saveDiagnostic(diag);
       settled = true;
       emitStatus(track.id, "Ready");
@@ -391,35 +459,62 @@ async function resolveInner(track: Track, force: boolean, quality?: Quality): Pr
     }
 
     // Every endpoint was either blocked by YouTube or dead: that is a server
-    // wall, not a missing song. Say so, and point at My Server.
+    // wall, not a missing song. The decision uses attempt categories only.
     const attempts = diag.attempts.filter((a) => a.stage === "streams" && !a.ok);
-    const blockedCount = attempts.filter(
-      (a) => (a.status !== undefined && a.status >= 500) || /LOGIN_REQUIRED|blocked|refused|denied/i.test(a.error || "")
-    ).length;
-    const unreachableCount = attempts.filter((a) =>
-      /Failed to fetch|timed out|unreachable|NetworkError|^HTTP [45]\d\d|Not JSON/i.test(a.error || "")
-    ).length;
-    if (attempts.length && blockedCount > 0 && blockedCount + unreachableCount === attempts.length) {
-      throw new Error("BLOCKED");
+    const categories = attempts.map((a) => a.category);
+    const wallReason = reasonFromAttemptCategories(categories);
+    const serversTried = uniqueInstances(diag.attempts);
+    const serversBlocked = uniqueInstances(diag.attempts, (a) => a.category === "auth-wall");
+    if (wallReason === "blocked" || wallReason === "unreachable") {
+      throw new PlaybackFailure(wallReason, wallReason === "blocked" ? "BLOCKED" : "UNREACHABLE", {
+        category: pickFailureCategory(categories, wallReason),
+        serversTried,
+        serversBlocked,
+      });
     }
-    if (attempts.length && unreachableCount === attempts.length) throw new Error("UNREACHABLE");
-    throw new Error("NO_STREAM");
+    throw new PlaybackFailure("no-stream", "NO_STREAM", {
+      category: "bad-data",
+      serversTried,
+      serversBlocked,
+    });
   } catch (err) {
+    const failure = err instanceof PlaybackFailure ? err : null;
+    const reason: FailureReason = failure?.reason ?? "no-stream";
+    const category = failure?.category ?? "bad-data";
+    const serversTried = failure?.serversTried ?? uniqueInstances(diag.attempts);
+    const serversBlocked = failure?.serversBlocked ?? uniqueInstances(diag.attempts, (a) => a.category === "auth-wall");
+    const ownServer = !!getCustomPipedInstance();
     let message = (err as Error).message || "No playable stream";
-    if (message === "NO_MATCH") message = "No playable stream found for this song";
-    if (message === "BLOCKED")
-      message =
-        "Public song servers are blocked by YouTube right now. Add your own server in Settings → Stream Health, or tap Retry.";
-    if (message === "UNREACHABLE") message = "Song servers are unreachable — check your connection and tap Retry";
-    if (message === "NO_STREAM") message = "No playable stream found for this song";
+    if (reason === "no-match" || reason === "no-stream") message = "No playable stream found for this song";
+    if (reason === "blocked")
+      message = ownServer
+        ? "Your server is blocked too — check it in Settings"
+        : "Public song servers are blocked by YouTube right now. Add your own server in Settings or tap Retry.";
+    if (reason === "unreachable")
+      message = ownServer
+        ? "Your song server is unreachable — check it in Settings"
+        : "Song servers are unreachable — check your connection or add your own server in Settings.";
 
     diag.finishedAt = Date.now();
     diag.source = "none";
     diag.error = message;
+    diag.reason = reason;
+    diag.category = category;
+    diag.serversTried = serversTried;
+    diag.serversBlocked = serversBlocked;
+    if (reason === "blocked" && !ownServer && !wallFromCache) {
+      rememberServerWall({
+        category,
+        serversTried,
+        serversBlocked,
+        attempts: diag.attempts.filter((a) => !a.ok).map((a) => ({ ...a })),
+      });
+    }
+    recordDayOutcome(false);
     settled = true;
     saveDiagnostic(diag);
     emitStatus(track.id, message);
-    throw new Error(message);
+    throw new PlaybackFailure(reason, message, { category, serversTried, serversBlocked });
   } finally {
     clearTimeout(slowTimer);
     clearTimeout(budgetTimer);

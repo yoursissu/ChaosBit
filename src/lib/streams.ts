@@ -8,6 +8,8 @@ import type { TrackStream } from "./sources/types";
 import { resolveTrackStreamViaRegistry } from "./sources/registry";
 
 export type {
+  FailureCategory,
+  FailureReason,
   MusicSource,
   ResolveAttempt,
   ResolveDiagnostic,
@@ -15,6 +17,22 @@ export type {
   SourceKind,
   TrackStream,
 } from "./sources/types";
+
+export { PlaybackFailure } from "./sources/types";
+
+export {
+  scrubDiagnostic,
+  scrubDiagnostics,
+  stripUrl,
+  hostOfUrl,
+  retryAfterServerChange,
+  shouldAutoRetryPlayback,
+  clearServerWall,
+  getServerWall,
+  rememberServerWall,
+} from "./sources/failure";
+
+export type { DayStats } from "./sources/failure";
 
 export type {
   InstanceHealth,
@@ -29,17 +47,22 @@ export {
   clearInstanceHealth,
   clearStreamCache,
   getCustomPipedInstance,
+  getDayStats,
   getHealthEvents,
   getInstanceHealth,
   getLastPlaybackDiagnostic,
   getLastResolveDiagnostic,
   getPipedInstanceList,
   getResolveDiagnosticHistory,
+  isSimulateBlocked,
+  isSimulateUnreachable,
   pipedInstances,
   pipedInstancesLegacy,
   recordPlaybackError,
   setCustomPipedInstance,
   setPipedInstance,
+  setSimulateBlocked,
+  setSimulateUnreachable,
 } from "./sources/pipedSource";
 
 export {

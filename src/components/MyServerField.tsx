@@ -1,11 +1,21 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Trash2 } from "lucide-react";
 import { useApp } from "../state/store";
 import {
   getCustomPipedInstance,
   healthCheckInstance,
+  retryAfterServerChange,
   setCustomPipedInstance,
 } from "../lib/streams";
+
+let pendingScroll = false;
+const scrollListeners = new Set<() => void>();
+
+/** Ask the My Piped server field to scroll into view and focus. */
+export function requestMyServerScroll(): void {
+  pendingScroll = true;
+  for (const listener of scrollListeners) listener();
+}
 
 /**
  * Test-and-save field for the user's own Piped server. It uses the same
@@ -13,11 +23,28 @@ import {
  * Shown in Settings for every account, and inside Stream Health.
  */
 export function MyServerField({ onChange }: { onChange?: () => void }) {
-  const { toast } = useApp();
+  const { toast, playback, retryPlayback } = useApp();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState(() => getCustomPipedInstance());
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const saved = getCustomPipedInstance();
+
+  useEffect(() => {
+    const run = () => {
+      if (!pendingScroll) return;
+      pendingScroll = false;
+      const root = rootRef.current;
+      if (!root) return;
+      root.scrollIntoView({ behavior: "smooth", block: "center" });
+      root.querySelector("input")?.focus({ preventScroll: true });
+    };
+    scrollListeners.add(run);
+    if (pendingScroll) requestAnimationFrame(run);
+    return () => {
+      scrollListeners.delete(run);
+    };
+  }, []);
 
   const testAndSave = async () => {
     const value = url.trim();
@@ -34,6 +61,7 @@ export function MyServerField({ onChange }: { onChange?: () => void }) {
     try {
       const health = await healthCheckInstance(value.replace(/\/+$/, ""));
       onChange?.();
+      retryAfterServerChange(playback, retryPlayback);
       const search = health.search;
       const streams = health.streams;
       if (search?.ok && streams?.ok) {
@@ -67,7 +95,7 @@ export function MyServerField({ onChange }: { onChange?: () => void }) {
   };
 
   return (
-    <div className="set-server">
+    <div className="set-server" ref={rootRef} id="my-piped-server">
       <input
         className="set-input"
         type="url"

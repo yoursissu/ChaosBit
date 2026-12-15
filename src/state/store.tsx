@@ -32,7 +32,7 @@ import { artistKey as canonArtistKey, splitArtists } from "../lib/artists";
 import { fetchLyrics } from "../lib/lyrics";
 import { setScrobbleConfig, nowPlaying as scrobbleNowPlaying, scrobble as scrobbleTrack } from "../lib/scrobble";
 import { youTubeConfigured, searchYouTube } from "../lib/youtube";
-import { clearInstanceHealth, clearStreamCache, getLastResolveDiagnostic, recordPlaybackError, refreshSourceHealth, resolveTrackStream, subscribeResolveStatus } from "../lib/streams";
+import { PlaybackFailure, clearInstanceHealth, clearStreamCache, getCustomPipedInstance, getLastResolveDiagnostic, recordPlaybackError, refreshSourceHealth, resolveTrackStream, subscribeResolveStatus, type FailureCategory, type FailureReason } from "../lib/streams";
 import {
   bgStart,
   bgStop,
@@ -521,6 +521,12 @@ export interface PlaybackStatus {
   state: "idle" | "loading" | "playing" | "error";
   message: string | null;
   trackId: string | null;
+  /** Structured failure reason; set when state is "error". */
+  reason?: FailureReason | null;
+  /** Source-layer category for the failure. */
+  category?: FailureCategory | null;
+  serversTried?: number;
+  serversBlocked?: number;
 }
 
 export function usePlayback(): EngineSnapshot {
@@ -611,7 +617,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const roomIsHostRef = useRef(false);
   const roomHostUserIdRef = useRef("");
   const roomFollowingRef = useRef(false);
-  const [playback, setPlayback] = useState<PlaybackStatus>({ state: "idle", message: null, trackId: null });
+  const [playback, setPlayback] = useState<PlaybackStatus>({ state: "idle", message: null, trackId: null, reason: null, category: null });
   const backendRef = useRef<"engine" | "youtube">("engine");
   const suppressToastRef = useRef(false);
   const attemptRef = useRef(0);
@@ -1169,14 +1175,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const raw = err instanceof Error ? err.message : mediaErrorRef.current || "";
           const message = raw || "This local file could not play — try importing it again";
           engine.pause();
-          setPlayback({ state: "error", message, trackId: track.id });
+          setPlayback({ state: "error", message, trackId: track.id, reason: "playback-error", category: "bad-data" });
           toast(message);
           return;
         }
       }
 
       if (typeof navigator !== "undefined" && navigator.onLine === false && !stateRef.current.downloads[track.id]) {
-        setPlayback({ state: "error", message: "This song isn’t downloaded — connect to the internet to play it", trackId: track.id });
+        setPlayback({ state: "error", message: "This song isn’t downloaded — connect to the internet to play it", trackId: track.id, reason: "playback-error", category: "network" });
         return;
       }
       engine.prime();
@@ -1255,7 +1261,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               preResolveNext();
               return;
             }
-            throw new Error("The stream did not start");
+            throw new PlaybackFailure("playback-error", "The stream did not start", { category: "bad-data" });
           } catch {
             clearStreamCache(track.id);
           }
@@ -1280,7 +1286,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             preResolveNext();
             return;
           }
-          throw new Error("The stream did not start");
+          throw new PlaybackFailure("playback-error", "The stream did not start", { category: "bad-data" });
         };
 
         try {
@@ -1289,10 +1295,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         } catch (firstErr) {
           clearStreamCache(track.id);
-          const rawFirst = firstErr instanceof Error ? firstErr.message : "";
           // A server wall or an unreachable network will not change on a second
           // try; show the honest error at once instead of another long wait.
-          const walled = /blocked by YouTube|servers are unreachable/i.test(rawFirst);
+          const walled =
+            firstErr instanceof PlaybackFailure &&
+            (firstErr.reason === "blocked" || firstErr.reason === "unreachable");
           if (!force && !walled) {
             setPlayback({ state: "loading", message: "Trying another source…", trackId: track.id });
             try {
@@ -1336,20 +1343,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         suppressToastRef.current = false;
         if (attemptRef.current !== myAttempt) return;
-        const raw = err instanceof Error ? err.message : (mediaErrorRef.current || "");
-        let message = raw || "Playback failed";
-        if (/All song servers are blocked|BLOCKED/i.test(raw)) message = "All song servers are blocked by YouTube right now — tap Retry";
-        else if (/did not start/i.test(raw)) message = "Stream did not start — tap Retry";
-        else if (/No playable stream|NO_STREAM|NO_MATCH|No stream found/i.test(raw)) message = "No stream found for this song";
-        else if (/No matching/i.test(raw)) message = "No match found for this song";
-        else if (/unreachable|Instance answered|timed out/i.test(raw)) message = "Piped is unreachable — tap Retry";
-        else if (/expired|403/i.test(raw)) message = "Stream link expired — getting a fresh one";
-        else if (/Audio could not load/i.test(raw) || /code 4/i.test(raw)) message = "Audio could not load — tap Retry";
-        else if (mediaErrorRef.current && /code 4/i.test(mediaErrorRef.current)) message = "Audio could not load — tap Retry";
+        const failure = err instanceof PlaybackFailure ? err : null;
+        const reason: FailureReason = failure?.reason ?? "playback-error";
+        const category: FailureCategory = failure?.category ?? "bad-data";
+        const ownServer = !!getCustomPipedInstance();
+        let message = err instanceof Error ? err.message : (mediaErrorRef.current || "");
+        if (!message) message = "Playback failed";
+        if (reason === "blocked")
+          message = ownServer
+            ? "Your server is blocked too — check it in Settings"
+            : "Public song servers are blocked by YouTube right now. Add your own server in Settings or tap Retry";
+        else if (reason === "unreachable")
+          message = ownServer
+            ? "Your song server is unreachable — check it in Settings"
+            : "Song servers are unreachable — check your connection or add your own server in Settings";
+        else if (reason === "no-stream" || reason === "no-match") message = "No stream found for this song";
+        else message = "Audio could not load — tap Retry";
 
         engine.pause();
         if (attemptRef.current !== myAttempt) return;
-        setPlayback({ state: "error", message, trackId: track.id });
+        setPlayback({
+          state: "error",
+          message,
+          trackId: track.id,
+          reason,
+          category,
+          serversTried: failure?.serversTried,
+          serversBlocked: failure?.serversBlocked,
+        });
         toast(message);
       }
     },
@@ -1702,10 +1723,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const track = q[i];
       const codeMatch = msg.match(/code (\d+)/);
       const code = codeMatch ? Number(codeMatch[1]) : undefined;
-      recordPlaybackError(streamMetaRef.current?.url || track?.src || "", streamMetaRef.current?.mimeType, code);
+      recordPlaybackError(streamMetaRef.current?.url || track?.src || "", streamMetaRef.current?.mimeType, code, track);
       logEvent("Playback", msg, "error");
       if (!suppressToastRef.current) {
-        setPlayback({ state: "error", message: msg, trackId: track?.id ?? null });
+        const diag = getLastResolveDiagnostic();
+        const diagFailure =
+          track && diag?.trackId === track.id && (diag.reason === "blocked" || diag.reason === "unreachable")
+            ? diag.reason
+            : null;
+        const reason: FailureReason = diagFailure ?? "playback-error";
+        const category: FailureCategory = diagFailure
+          ? diag?.category ?? (diagFailure === "blocked" ? "auth-wall" : "network")
+          : "bad-data";
+        setPlayback({
+          state: "error",
+          message: msg,
+          trackId: track?.id ?? null,
+          reason,
+          category,
+          serversTried: diagFailure ? diag?.serversTried : undefined,
+          serversBlocked: diagFailure ? diag?.serversBlocked : undefined,
+        });
         toast(msg);
       }
     };
@@ -2975,7 +3013,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const ok = await tryLoad(idx);
       if (cancelled) return;
       if (!ok) {
-        setPlayback({ state: "error", message: "Couldn't reload this track — tap Retry", trackId: q[idx]?.id ?? null });
+        setPlayback({ state: "error", message: "Couldn't reload this track — tap Retry", trackId: q[idx]?.id ?? null, reason: "playback-error", category: "bad-data" });
       } else {
         try { engine.pause(); } catch { /* ignore */ }
         setPlayback({ state: "idle", message: null, trackId: q[idx]?.id ?? null });

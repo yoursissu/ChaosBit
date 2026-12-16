@@ -91,6 +91,7 @@ export function MyServerField({ onChange }: { onChange?: () => void }) {
     setUrl("");
     setResult(null);
     onChange?.();
+    retryAfterServerChange(playback, retryPlayback);
     toast("My server removed");
   };
 

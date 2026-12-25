@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Clock, Download, Music2, RefreshCw, X } from "lucide-react";
+import { Bell, Clock, Download, Play, RefreshCw, X } from "lucide-react";
 import { useNotifications } from "../state/notifications";
 import { useApp } from "../state/store";
 import { useI18n } from "../i18n";
@@ -108,7 +108,7 @@ export function Notifications() {
 
           <div className="notif-header">
             <span className="notif-title">{t("notifications.title")}</span>
-            <span className="notif-pill" aria-label={`${unread} unread`}>{unread}</span>
+            {unread > 0 && <span className="notif-pill" aria-label={`${unread} unread`}>{unread}</span>}
             <button className="notif-markall" onClick={markAll}>{t("notifications.markAllRead")}</button>
           </div>
 
@@ -120,7 +120,7 @@ export function Notifications() {
               onClick={() => setTab("new")}
             >
               {t("notifications.whatsNew")}
-              <span className="tab-pill pink">{unread}</span>
+              {unread > 0 && <span className="tab-pill pink">{unread}</span>}
             </button>
             <button
               role="tab"
@@ -133,12 +133,6 @@ export function Notifications() {
             </button>
             <span className={`tab-underline ${tab}`} />
           </div>
-
-          {tab === "new" && (
-            <div className="notif-pinned">
-              <PinnedUpdateCard />
-            </div>
-          )}
 
           <div className="notif-body notif-tab-body" role="tabpanel">
             {tab === "new" ? (
@@ -161,34 +155,39 @@ export function Notifications() {
                     <p>{t("notifications.noReleases")}</p>
                   </div>
                 ) : (
-                  releases.map((r) => (
+                  <div className="wn-grid wn-grid-drawer">
+                    {releases.map((r) => (
                     <div
                       key={r.id}
-                      className={`release-row ${r.isNew ? "is-new" : "is-read"}`}
+                      className={`wn-card ${r.isNew ? "is-new" : "is-read"}`}
                       onClick={() => { markReleaseSeen(r.id); if (r.track) playTracks([r.track], 0, r.title); setOpen(false); }}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); markReleaseSeen(r.id); } }}
                     >
-                      <div className="icon-tile pink" aria-hidden="true">
-                        <Music2 size={20} />
+                      <div className="wn-art">
+                        {(r.track?.artwork || (r as any).artworkUrl) ? <img src={r.track?.artwork || (r as any).artworkUrl} alt="" /> : <div className="art-fallback" />}
                       </div>
-                      <div className="release-info">
-                        <div className="release-title">{r.title}</div>
-                        <div className="release-artist">{r.artist}</div>
+                      <div className="wn-body">
+                        <span className={`wn-tag ${r.isNew ? "new" : ""}`}>{r.isNew ? "New release" : "Release"}</span>
+                        <div className="wn-title">{r.title}</div>
+                        <div className="wn-artist">{r.artist}</div>
+                        <div className="wn-date">{r.releasedAt}</div>
                       </div>
-                      <div className="release-time">{r.releasedAt}</div>
-                      {r.isNew && <span className="release-new">NEW</span>}
                       <button
-                        className="release-play"
+                        className="wn-play"
                         aria-label={`Play ${r.title}`}
                         onClick={(e) => { e.stopPropagation(); markReleaseSeen(r.id); if (r.track) playTracks([r.track], 0, r.title); setOpen(false); }}
                       >
-                        ▶
+                        <Play size={14} fill="currentColor" />
                       </button>
                     </div>
-                  ))
+                  ))}
+                  </div>
                 )}
+                <div className="notif-pinned" style={{ marginTop: 12 }}>
+                  <PinnedUpdateCard />
+                </div>
               </div>
             ) : (
               <div className="tab-content">

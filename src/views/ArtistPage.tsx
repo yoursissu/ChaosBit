@@ -4,6 +4,7 @@ import {
   Play,
   Shuffle,
   Star,
+  Bell,
   Plus,
   Share2,
   UserRound,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   lookupArtist,
+  lookupArtistIdByName,
   lookupCollections,
   lookupTracks,
   lookupVideos,
@@ -19,8 +21,10 @@ import {
   type CollectionRef,
   type VideoRef,
 } from "../lib/api";
+import { creditsArtist } from "../lib/artists";
 import type { AlbumRef, ArtistRef, Track } from "../types";
 import { useApp } from "../state/store";
+import { isMuted, muteArtist, unmuteArtist } from "../lib/push";
 import { ArtworkCard, Section, Shelf } from "../components/Cards";
 import { TrackList } from "../components/TrackList";
 
@@ -66,8 +70,8 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
   const [live, setLive] = useState<VideoRef[]>([]);
   const [similar, setSimilar] = useState<ArtistRef[]>([]);
   const [featured, setFeatured] = useState<AlbumRef[]>([]);
-  const followKey = id ?? name;
-  const followed = isFollowing(followKey);
+  // Follow by artist name, so a name link and an artist card share one state.
+  const followed = isFollowing(name);
   const [bioExpanded, setBioExpanded] = useState(false);
 
   useEffect(() => {
@@ -76,10 +80,10 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
       return;
     }
     let cancelled = false;
-    searchTracks(name, 1)
-      .then((tracks) => {
-        if (cancelled) return;
-        if (tracks[0]?.artistId) setArtistId(tracks[0].artistId);
+    // Find this one artist by name, not the artist of the first matching song.
+    lookupArtistIdByName(name)
+      .then((found) => {
+        if (!cancelled && found) setArtistId(found);
       })
       .catch(() => undefined);
     return () => {
@@ -104,17 +108,19 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
         const searchPromise = searchEverything(name);
         const [top, cols, vids, searchRes] = await Promise.all([topPromise, colsPromise, vidsPromise, searchPromise]);
         if (cancelled) return;
-        setTopSongs(top.slice(0, 5));
+        // Keep only songs that credit this artist by name.
+        const credited = top.filter((t) => creditsArtist(t.artist, name));
+        setTopSongs((credited.length ? credited : top).slice(0, 5));
         setAlbums(cols.filter((c) => c.type === "Album"));
         setSingles(cols.filter((c) => c.type === "Single" || c.type === "EP"));
         const musicVideos = vids.filter((v) => v.kind === "music-video");
         const liveVideos = vids.filter((v) => v.kind !== "music-video");
         setVideos(musicVideos.length ? musicVideos : vids);
         setLive(liveVideos);
-        const others = (searchRes.artists ?? []).filter((a) => a.name.toLowerCase() !== name.toLowerCase()).slice(0, 8);
+        const others = (searchRes.artists ?? []).filter((a) => !creditsArtist(a.name, name)).slice(0, 8);
         setSimilar(others);
         const appearsOn = (searchRes.albums ?? [])
-          .filter((a) => a.artist && a.artist.toLowerCase() !== name.toLowerCase())
+          .filter((a) => a.artist && !creditsArtist(a.artist, name))
           .slice(0, 10);
         setFeatured(appearsOn);
       } catch {
@@ -131,7 +137,7 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
 
   const artistPlaylists = useMemo(() => {
     return userPlaylists
-      .filter((pl) => pl.tracks.some((t) => t.artist.toLowerCase() === name.toLowerCase()))
+      .filter((pl) => pl.tracks.some((t) => creditsArtist(t.artist, name)))
       .map((pl) => ({ id: pl.id, name: pl.name, cover: pl.cover, owner: account?.name ?? "You" }));
   }, [userPlaylists, name, account]);
 
@@ -144,8 +150,7 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
   const heroArt = topSongs[0]?.artwork || albums[0]?.artwork || singles[0]?.artwork || "";
 
   const onFollow = () => {
-    const key = artistId ?? followKey;
-    followArtist(key);
+    followArtist(name);
     toast(followed ? `Unfollowed ${name}` : `Following ${name}`);
   };
 
@@ -315,6 +320,28 @@ export function ArtistView({ id, query, title }: { id?: string; query?: string; 
           >
             <Star size={20} fill={followed ? "currentColor" : "none"} />
           </button>
+          {followed && (
+            <button
+              onClick={() => {
+                if (isMuted(name)) { unmuteArtist(name); toast(`Alerts on for ${name}`); }
+                else { muteArtist(name); toast(`Muted alerts for ${name}`); }
+              }}
+              aria-label={isMuted(name) ? "Unmute alerts" : "Mute alerts"}
+              title={isMuted(name) ? "Unmute alerts" : "Mute alerts"}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: "50%",
+                border: "2px solid rgba(255,255,255,0.4)",
+                background: "rgba(0,0,0,0.35)",
+                color: "#fff",
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <Bell size={18} />
+            </button>
+          )}
 
         </div>
       </div>

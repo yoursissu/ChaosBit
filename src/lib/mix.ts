@@ -86,6 +86,8 @@ export function mixConfigFor(
 
 const FEATURING = /\s*[([]\s*(feat|ft|featuring|with)\b[^)\]]*[)\]]/gi;
 const NOISE = /\s*[-–—]\s*(remaster(ed)?|single version|album version|radio edit|deluxe|bonus track|explicit|clean)\b.*$/i;
+const TOPIC = /\s*[-–—]\s*topic\s*$/i;
+const OFFICIAL = /\s*[([ ]\s*(official\s*(music\s*)?video|official\s*audio|official\s*lyric\s*video|lyrics?\s*video|lyric\s*video|visuali[sz]er|audio|video|topic)\s*[)\]]\s*$/i;
 
 /** Normalised fingerprint: title + primary artist, case/punctuation free. */
 export function trackFingerprint(track: Pick<Track, "title" | "artist">): string {
@@ -94,6 +96,8 @@ export function trackFingerprint(track: Pick<Track, "title" | "artist">): string
       .toLowerCase()
       .replace(FEATURING, " ")
       .replace(NOISE, " ")
+      .replace(TOPIC, " ")
+      .replace(OFFICIAL, " ")
       .replace(/\b(feat|ft|featuring)\b/g, " ")
       .replace(/[^a-z0-9\s]/g, " ")
       .replace(/\s+/g, " ")

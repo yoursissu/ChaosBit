@@ -1,5 +1,6 @@
-import { Activity, CalendarDays, Clock, Disc3, Mic2, Trash2 } from "lucide-react";
+import { Activity, CalendarDays, Clock, Disc3, Flame, Mic2, Trash2, Trophy } from "lucide-react";
 import { useApp } from "../state/store";
+import { useI18n } from "../i18n";
 import { formatLongTime } from "../lib/utils";
 import { TrackList } from "../components/TrackList";
 import { Section } from "../components/Cards";
@@ -31,6 +32,36 @@ function topEntries(map: Map<string, number>, limit: number): [string, number][]
   return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function dayNumber(at: number): number {
+  const d = new Date(at);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function computeStreaks(events: { at: number }[]): { current: number; best: number } {
+  const days = new Set(events.map((e) => dayNumber(e.at)));
+  const sorted = [...days].sort((a, b) => a - b);
+  let best = 0;
+  let run = 0;
+  let prev: number | null = null;
+  for (const d of sorted) {
+    if (prev !== null && d - prev === DAY_MS) run += 1;
+    else run = 1;
+    if (run > best) best = run;
+    prev = d;
+  }
+  const today = dayNumber(Date.now());
+  let current = 0;
+  let check: number | null = days.has(today) ? today : days.has(today - DAY_MS) ? today - DAY_MS : null;
+  while (check !== null && days.has(check)) {
+    current += 1;
+    check -= DAY_MS;
+  }
+  return { current, best };
+}
+
 function ArtistBars({ entries }: { entries: [string, number][] }) {
   if (!entries.length) return <div className="empty-state">No plays in this period yet.</div>;
   const max = entries[0][1] || 1;
@@ -52,11 +83,59 @@ function ArtistBars({ entries }: { entries: [string, number][] }) {
 
 export function StatsView() {
   const { history, playLog, liked, playlists, listenedSeconds, clearHistory } = useApp();
+  const { t } = useI18n();
 
   const now = Date.now();
   const recent = playLog.filter((e) => now - e.at <= 30 * DAY);
   const allTime = tally(playLog);
   const last30 = tally(recent);
+  const streaks = computeStreaks(playLog);
+
+  // Most active hour in the last 30 days.
+  const hourCounts = new Array(24).fill(0);
+  for (const e of recent) hourCounts[new Date(e.at).getHours()] += 1;
+  let topHour = -1;
+  let topHourCount = 0;
+  let secondHourCount = 0;
+  for (let h = 0; h < 24; h++) {
+    if (hourCounts[h] > topHourCount) {
+      secondHourCount = topHourCount;
+      topHourCount = hourCounts[h];
+      topHour = h;
+    } else if (hourCounts[h] > secondHourCount) {
+      secondHourCount = hourCounts[h];
+    }
+  }
+  const showHour = recent.length >= 5 && topHourCount >= 5 && topHourCount - secondHourCount >= 2;
+
+  // Best day in the last 30 days.
+  const dayCounts = new Map<number, number>();
+  for (const e of recent) {
+    const d = dayNumber(e.at);
+    dayCounts.set(d, (dayCounts.get(d) ?? 0) + 1);
+  }
+  let bestDay: number | null = null;
+  let bestDayCount = 0;
+  for (const [d, c] of dayCounts) {
+    if (c > bestDayCount) {
+      bestDayCount = c;
+      bestDay = d;
+    }
+  }
+  const bestDayTopSong = bestDay === null
+    ? null
+    : (() => {
+        const counts = new Map<string, { title: string; artist: string; plays: number }>();
+        for (const e of recent) {
+          if (dayNumber(e.at) !== bestDay) continue;
+          const key = `${e.title}::${e.artist}`;
+          const row = counts.get(key);
+          if (row) row.plays += 1;
+          else counts.set(key, { title: e.title, artist: e.artist, plays: 1 });
+        }
+        return [...counts.values()].sort((a, b) => b.plays - a.plays)[0] ?? null;
+      })();
+  const showPatterns = recent.length >= 5 && (showHour || (bestDay !== null && bestDayCount >= 2));
 
   // Track objects for the top lists, so rows stay playable.
   const known = new Map<string, Track>();
@@ -116,6 +195,16 @@ export function StatsView() {
           <strong>{last30.plays}</strong>
           <span>Tracks started (30 days)</span>
         </div>
+        <div className="stat-card">
+          <Flame size={18} />
+          <strong>{streaks.current > 0 ? streaks.current : t("stats.streak.noStreak")}</strong>
+          <span>{t("stats.streak.current")}{streaks.current > 0 ? ` (${streaks.current === 1 ? t("stats.streak.day") : t("stats.streak.days")})` : ""}</span>
+        </div>
+        <div className="stat-card">
+          <Trophy size={18} />
+          <strong>{streaks.best > 0 ? streaks.best : t("stats.streak.noStreak")}</strong>
+          <span>{t("stats.streak.best")}{streaks.best > 0 ? ` (${streaks.best === 1 ? t("stats.streak.day") : t("stats.streak.days")})` : ""}</span>
+        </div>
       </div>
 
       <Section title="Top artists" subtitle="Last 30 days">
@@ -144,7 +233,25 @@ export function StatsView() {
         </Section>
       )}
 
-      <button className="pill-btn danger" onClick={clearHistory}>
+      {showPatterns && (
+        <Section title={t("stats.patterns.title")} subtitle="Last 30 days">
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 14 }}>
+            {showHour && (
+              <div>
+                {t("stats.patterns.mostActiveHour")} {topHour % 12 || 12} {topHour < 12 ? "AM" : "PM"}
+              </div>
+            )}
+            {bestDay !== null && bestDayCount >= 2 && (
+              <div>
+                {t("stats.patterns.bestDay")} {new Date(bestDay).toLocaleDateString()}
+                {bestDayTopSong ? ` — ${t("stats.patterns.topSong")} ${bestDayTopSong.title}` : ""}
+              </div>
+            )}
+          </div>
+        </Section>
+      )}
+
+      <button className="pill-btn danger" onClick={() => { if (window.confirm(t("stats.clearConfirm"))) clearHistory(); }}>
         <Trash2 size={14} /> Clear listening history
       </button>
     </div>

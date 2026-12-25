@@ -20,6 +20,12 @@ export interface Track {
   artwork: string;
   duration: number;
   src: string;
+  /** When this track was liked, in ms. Present only after liking. */
+  likedAt?: number;
+  /** User id of who added this track to a shared playlist. */
+  addedBy?: string;
+  /** Display name of who added this track to a shared playlist. */
+  addedByName?: string;
   /** Full-length stream resolved through Piped; absent until the first play. */
   streamUrl?: string;
   youtubeId?: string;
@@ -38,6 +44,14 @@ export type ThemeMode = "dark" | "light" | "system";
 
 export type Quality = "high" | "balanced" | "saver";
 
+export type PlaylistRule =
+  | { type: "likedThisMonth" }
+  | { type: "mostPlayed"; period: "30d" | "all" }
+  | { type: "recentlyPlayed" }
+  | { type: "byArtist"; artist: string }
+  | { type: "byGenre"; genre: string }
+  | { type: "forgottenFavorites" };
+
 export interface Playlist {
   id: string;
   name: string;
@@ -45,14 +59,28 @@ export interface Playlist {
   tracks: Track[];
   createdAt: number;
   cover?: string;
+  /** When set, this playlist rebuilds itself from this rule. */
+  rule?: PlaylistRule;
+  /** Collaborative playlist fields. */
+  shared?: boolean;
+  sharedCode?: string;
+  ownerId?: string;
+  ownerName?: string;
+  collaborators?: { userId: string; name: string }[];
+  /** Tracks added while offline, pending sync. */
+  pendingTracks?: Track[];
 }
 
 export interface Settings {
   theme: ThemeMode;
+  /** Named app theme (see src/lib/themes.ts). */
+  skin: string;
   qualityWifi: Quality;
   qualityMobile: Quality;
   crossfade: number;
   gapless: boolean;
+  /** Warm the next track: "wifi" (default), "always" or "off". */
+  prefetch: "wifi" | "always" | "off";
   speed: number;
   volume: number;
   muted: boolean;
@@ -165,7 +193,9 @@ export interface ViewState {
     | "about"
     | "spotify"
     | "youtube"
-    | "room";
+    | "room"
+    | "stream-health"
+    | "duplicates";
   id?: string;
   query?: string;
   title?: string;

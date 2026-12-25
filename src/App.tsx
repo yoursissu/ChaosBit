@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Search, UserRound } from "lucide-react";
 import { useApp } from "./state/store";
+import { Onboarding } from "./components/Onboarding";
+import { muteArtist } from "./lib/push";
 import { NotificationsProvider } from "./state/notifications";
 import { UpdateProvider } from "./state/update";
 import { Starfield } from "./components/Starfield";
@@ -25,10 +27,13 @@ import { SpotifyView } from "./views/SpotifyView";
 import { YouTubeView } from "./views/YouTubeView";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/SettingsView";
+import { DuplicatesView } from "./views/Duplicates";
+import { StreamHealthView } from "./views/StreamHealthView";
 import { RoomView } from "./views/RoomView";
 import { AboutView } from "./views/AboutView";
 import { NotificationsView } from "./views/NotificationsView";
 import { UpdatePopup } from "./components/UpdatePopup";
+import { BackgroundPrompt } from "./components/BackgroundPrompt";
 
 const TITLES: Record<string, string> = {
   home: "Listen Now",
@@ -44,6 +49,7 @@ const TITLES: Record<string, string> = {
   spotify: "Spotify",
   youtube: "YouTube Music",
   settings: "Settings",
+  "stream-health": "Stream Health",
   about: "About Us",
   notifications: "All Notifications",
 };
@@ -71,6 +77,16 @@ function TopBar() {
   const lastViewKey = useRef(viewKey);
 
   useEffect(() => setTerm(""), [view.type, view.id]);
+
+  // Never show a broken image: hide any <img> that fails to load.
+  useEffect(() => {
+    const onError = (e: Event) => {
+      const target = e.target as HTMLImageElement | null;
+      if (target && target.tagName === "IMG") target.style.display = "none";
+    };
+    document.addEventListener("error", onError, true);
+    return () => document.removeEventListener("error", onError, true);
+  }, []);
 
   // A new screen closes the menu. Nothing else opens it.
   useEffect(() => {
@@ -100,7 +116,9 @@ function TopBar() {
         aria-expanded={menuOpen}
         aria-label="ChaosBit menu"
       >
-        <span className="topbar-brand">ChaosBit</span>
+        <span className="topbar-brand">
+          Chaos<em className="brand-sticker">Bit</em>
+        </span>
         <ChevronDown size={16} className={`brand-chev ${menuOpen ? "open" : ""}`} />
       </button>
       <button
@@ -166,6 +184,24 @@ function TopBar() {
 
 export default function App() {
   const { view, toasts, importFiles, currentTrack } = useApp();
+  const [showOnboarding, setShowOnboarding] = useState(() => {
+    try { return localStorage.getItem("chaosbit:onboarded:v1") !== "1"; } catch { return true; }
+  });
+  useEffect(() => {
+    const handler = () => setShowOnboarding(true);
+    window.addEventListener("chaosbit:replay-onboarding", handler);
+    return () => window.removeEventListener("chaosbit:replay-onboarding", handler);
+  }, []);
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const handler = (event: MessageEvent) => {
+      if (event.data?.type === "mute-artist" && event.data.artist) {
+        muteArtist(String(event.data.artist));
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", handler);
+    return () => navigator.serviceWorker.removeEventListener("message", handler);
+  }, []);
 
   const renderView = () => {
     switch (view.type) {
@@ -193,6 +229,10 @@ export default function App() {
         return <RoomView />;
       case "settings":
         return <SettingsView />;
+      case "duplicates":
+        return <DuplicatesView />;
+      case "stream-health":
+        return <StreamHealthView />;
       case "about":
         return <AboutView />;
       case "notifications":
@@ -241,6 +281,8 @@ export default function App() {
       <QueuePanel />
       <Equalizer />
       <UpdatePopup />
+      <BackgroundPrompt />
+      {showOnboarding && <Onboarding onComplete={() => setShowOnboarding(false)} />}
 
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (

@@ -10,10 +10,12 @@ import {
   Plus,
   Check,
   CloudDownload,
+  Radio,
 } from "lucide-react";
 import type { Track } from "../types";
 import { useApp, usePlayback } from "../state/store";
 import { formatTime } from "../lib/utils";
+import { trackCredits } from "../lib/artists";
 
 interface Props {
   tracks: Track[];
@@ -40,7 +42,10 @@ export function TrackList({
     isLiked,
     toggleLike,
     addToQueue,
+    addToRoomQueue,
+    room,
     playNext,
+    startRadio,
     playlists,
     addTrackToPlaylist,
     createPlaylist,
@@ -102,7 +107,21 @@ export function TrackList({
                   {track.explicit && <span className="explicit">E</span>}
                   {offline && <CloudDownload size={12} className="offline-badge" />}
                 </span>
-                <button className="row-artist" onClick={() => navigate({ type: "artist", title: track.artist, query: track.artist, id: track.artistId })}>{track.artist}</button>
+                <span className="row-artist artist-credit">
+                  {trackCredits(track).map((artist, ai) => (
+                    <span key={artist.name}>
+                      {ai > 0 && ", "}
+                      <button
+                        onClick={() =>
+                          navigate({ type: "artist", title: artist.name, query: artist.name, id: artist.id })
+                        }
+                      >
+                        {artist.name}
+                      </button>
+                    </span>
+                  ))}
+                </span>
+                {track.addedByName && <span className="row-addedby">Added by {track.addedByName}</span>}
               </span>
             </span>
             {showAlbum && <span className="col-album">{track.album}</span>}
@@ -145,6 +164,14 @@ export function TrackList({
                       <button onClick={() => { addToQueue(track); setMenu(null); }}>
                         <Plus size={15} /> Add to queue
                       </button>
+                      <button onClick={() => { void startRadio(track); setMenu(null); }}>
+                        <Radio size={15} /> Start radio
+                      </button>
+                      {room.mode !== "none" && (
+                        <button onClick={() => { addToRoomQueue(track); setMenu(null); }}>
+                          <Plus size={15} /> Add to room queue
+                        </button>
+                      )}
                       {offline ? (
                         <button onClick={() => { void removeDownload(track.id); setMenu(null); }}>
                           <Trash2 size={15} /> Remove download

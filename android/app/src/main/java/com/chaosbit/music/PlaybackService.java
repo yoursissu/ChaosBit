@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 
+import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 
@@ -51,7 +52,7 @@ public class PlaybackService extends android.app.Service {
     public static final String ACTION_NEXT = "com.chaosbit.music.action.NEXT";
     public static final String ACTION_PREV = "com.chaosbit.music.action.PREV";
 
-    private static final String CHANNEL_ID = "chaosbit_playback";
+    public static final String CHANNEL_ID = "chaosbit_playback";
     private static final int NOTIF_ID = 1001;
 
     private PowerManager.WakeLock wakeLock;
@@ -64,6 +65,8 @@ public class PlaybackService extends android.app.Service {
     private String album = "";
     private String artworkUrl = "";
     private boolean isPlaying = false;
+    private long durationMs = 0;
+    private long positionMs = 0;
 
     @Override
     public void onCreate() {
@@ -81,7 +84,7 @@ public class PlaybackService extends android.app.Service {
             @Override
             public void onSkipToPrevious() { notifyControl("prev"); }
             @Override
-            public void onSeekTo(long pos) { notifyControl("seek", pos / 1000.0); }
+            public void onSeekTo(long pos) { positionMs = pos; notifyControl("seek", pos / 1000.0); updatePlaybackState(); saveWidgetState(); updateWidgets(); }
         });
         mediaSession.setActive(true);
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -120,12 +123,25 @@ public class PlaybackService extends android.app.Service {
             if (album == null) album = "";
             artworkUrl = intent.getStringExtra("artwork");
             if (artworkUrl == null) artworkUrl = "";
+            if (intent.hasExtra("duration")) {
+                durationMs = (long) (intent.getDoubleExtra("duration", 0.0) * 1000.0);
+            }
+            if (intent.hasExtra("position")) {
+                positionMs = (long) (intent.getDoubleExtra("position", 0.0) * 1000.0);
+            }
             if (ACTION_START.equals(action)) {
+                if (intent.hasExtra("playing")) {
+                    isPlaying = intent.getBooleanExtra("playing", true);
+                } else {
+                    isPlaying = true;
+                }
                 requestFocus();
                 if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
-                isPlaying = true;
                 setServiceRunning(true);
+            } else if (intent.hasExtra("playing")) {
+                isPlaying = intent.getBooleanExtra("playing", isPlaying);
             }
+            updateMediaMetadata();
             // Post notification (foreground) on main thread not strictly needed; do here.
             Notification n = buildNotification();
             try {
@@ -133,6 +149,7 @@ public class PlaybackService extends android.app.Service {
             } catch (Exception e) {
                 Log.w("ChaosBit", "startForeground failed: " + e.getMessage());
             }
+            updatePlaybackState();
             saveWidgetState();
             updateWidgets();
             // Load artwork async and refresh.
@@ -143,6 +160,7 @@ public class PlaybackService extends android.app.Service {
                     if (bmp != null) {
                         artworkBitmap = bmp;
                         saveArtworkBitmap(bmp);
+                        updateMediaMetadata();
                         try {
                             Notification n2 = buildNotification();
                             NotificationManagerCompat.from(this).notify(NOTIF_ID, n2);
@@ -173,6 +191,7 @@ public class PlaybackService extends android.app.Service {
         PendingIntent playPI = servicePendingIntent(ACTION_PLAY, 1);
         PendingIntent pausePI = servicePendingIntent(ACTION_PAUSE, 2);
         PendingIntent nextPI = servicePendingIntent(ACTION_NEXT, 3);
+        PendingIntent prevPI = servicePendingIntent(ACTION_PREV, 4);
 
         // Choose play vs pause button based on current state (default play).
         boolean playing = mediaSession.getController() != null &&
@@ -187,12 +206,21 @@ public class PlaybackService extends android.app.Service {
                 .setContentIntent(openPI)
                 .setOngoing(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(true)
                 .setStyle(new MediaStyle()
                         .setMediaSession(mediaSession.getSessionToken())
-                        .setShowActionsInCompactView(0, 1));
+                        .setShowActionsInCompactView(0, 1, 2));
 
         if (artworkBitmap != null) b.setLargeIcon(artworkBitmap);
 
+        // A live progress bar under the title, like a media player notification.
+        if (durationMs > 0) {
+            int total = (int) (durationMs / 1000);
+            int done = (int) (Math.max(0, Math.min(positionMs, durationMs)) / 1000);
+            b.setProgress(total, done, false);
+        }
+
+        b.addAction(android.R.drawable.ic_media_previous, "Previous", prevPI);
         if (playing) {
             b.addAction(android.R.drawable.ic_media_pause, "Pause", pausePI);
         } else {
@@ -203,13 +231,30 @@ public class PlaybackService extends android.app.Service {
         return b.build();
     }
 
-    private void updatePlaybackState(boolean playing) {
+    private void updateMediaMetadata() {
+        MediaMetadataCompat.Builder mb = new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album);
+        if (durationMs > 0) {
+            mb.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs);
+        }
+        if (artworkBitmap != null) {
+            mb.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artworkBitmap);
+        }
+        try {
+            mediaSession.setMetadata(mb.build());
+        } catch (Exception ignored) {}
+    }
+
+    private void updatePlaybackState() {
         long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
                 PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
                 PlaybackStateCompat.ACTION_SEEK_TO;
         PlaybackStateCompat state = new PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED, 0, 1.0f)
+                .setState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
+                        positionMs, isPlaying ? 1.0f : 0.0f)
                 .build();
         mediaSession.setPlaybackState(state);
         // Refresh notification to swap play/pause button.
@@ -218,6 +263,11 @@ public class PlaybackService extends android.app.Service {
         } catch (Exception ignored) {}
         saveWidgetState();
         updateWidgets();
+    }
+
+    private void updatePlaybackState(boolean playing) {
+        isPlaying = playing;
+        updatePlaybackState();
     }
 
     private void requestFocus() {
@@ -277,7 +327,7 @@ public class PlaybackService extends android.app.Service {
         com.getcapacitor.JSObject obj = new com.getcapacitor.JSObject();
         obj.put("action", action);
         if (position != 0) obj.put("position", position);
-        inst.notifyListeners("control", obj);
+        inst.emitControl(obj);
     }
 
     private void notifyFocus(String type) {
@@ -285,7 +335,7 @@ public class PlaybackService extends android.app.Service {
         if (inst == null) return;
         com.getcapacitor.JSObject obj = new com.getcapacitor.JSObject();
         obj.put("type", type);
-        inst.notifyListeners("audioFocus", obj);
+        inst.emitAudioFocus(obj);
     }
 
     private void createChannel() {

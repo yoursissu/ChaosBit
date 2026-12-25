@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 // The app version shown by the in-app updater on the web build. The Android
@@ -20,12 +20,8 @@ const previewHosts = (process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS ?? "")
   .map((h) => h.trim())
   .filter(Boolean);
 
-// Supabase client settings. Only the public URL and publishable key are used
-// here; the secret key must never reach the browser bundle. Values can come
-// from the VITE_-prefixed names or the plain Supabase names.
-const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
-const supabaseAnonKey =
-  process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "";
+// Supabase client settings are resolved inside defineConfig below, so that
+// values from .env (and .env.local) are loaded through Vite's loadEnv.
 
 /* -------------------------------------------------------------------------
    /api/geo — server-side country detection for ChaosBit.
@@ -162,7 +158,13 @@ function geoEndpoint(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), "");
+  const supabaseUrl =
+    env.VITE_SUPABASE_URL || env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
+  const supabaseAnonKey =
+    env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "";
+  return {
   plugins: [react(), geoEndpoint()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -175,4 +177,5 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: [...previewHosts, ".freebuff.site"],
   },
+  };
 });

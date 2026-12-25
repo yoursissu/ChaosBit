@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
-import { ChevronRight, Copy, Info, LogIn, Settings as SettingsIcon, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Copy, Info, LogIn, Palette, Settings as SettingsIcon, UserRound } from "lucide-react";
 import { useApp } from "../state/store";
 import { useI18n } from "../i18n";
 import { levelInfo } from "../lib/levels";
+import { APP_THEMES, appThemeFor } from "../lib/themes";
 
 export function ProfileDropdown({
   open,
@@ -13,9 +14,10 @@ export function ProfileDropdown({
   onClose: () => void;
   onProfileSettings: () => void;
 }) {
-  const { account, userId, displayName, xp, toast, signInWithGoogle, authConfigured, navigate } = useApp();
+  const { account, userId, displayName, xp, toast, signInWithGoogle, authConfigured, navigate, settings, updateSettings } = useApp();
   const { t, language, setLanguage } = useI18n();
   const boxRef = useRef<HTMLDivElement>(null);
+  const [themeOpen, setThemeOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -36,6 +38,7 @@ export function ProfileDropdown({
   if (!open) return null;
 
   const info = levelInfo(xp);
+  const appTheme = appThemeFor(settings.skin);
   const copyId = () => {
     void navigator.clipboard?.writeText(userId).then(
       () => toast(t("dropdown.userIdCopied")),
@@ -120,6 +123,55 @@ export function ProfileDropdown({
         <span>{t("about.title")}</span>
         <ChevronRight size={16} className="pd-chev" />
       </button>
+
+      <button
+        className="pd-row pd-theme-toggle"
+        onClick={() => setThemeOpen((v) => !v)}
+        aria-expanded={themeOpen}
+        type="button"
+      >
+        <Palette size={18} />
+        <span>App theme</span>
+        <em className="pd-theme-current">{appTheme.name}</em>
+        <ChevronDown size={16} className={`pd-chev pd-theme-chev ${themeOpen ? "open" : ""}`} />
+      </button>
+
+      {themeOpen && (
+        <div className="pd-themes pd-themes-app" role="group" aria-label="App theme">
+          {APP_THEMES.map((item) => {
+            const active = appTheme.id === item.id;
+            return (
+              <button
+                key={item.id}
+                className={`pd-theme ${active ? "active" : ""}`}
+                onClick={() => updateSettings({ skin: item.id })}
+                aria-pressed={active}
+                type="button"
+                title={item.note}
+              >
+                <span
+                  className="pd-theme-shot"
+                  aria-hidden="true"
+                  style={{ background: item.swatch.bg, borderColor: "rgba(255,255,255,0.08)" }}
+                >
+                  <span className="pd-shot-side" style={{ background: item.swatch.card }} />
+                  <span className="pd-shot-body">
+                    <span
+                      className="pd-shot-art"
+                      style={{ background: item.swatch.accent, borderRadius: item.swatch.radius }}
+                    />
+                    <span className="pd-shot-line" style={{ background: item.swatch.text, opacity: 0.45 }} />
+                    <span className="pd-shot-line short" style={{ background: item.swatch.text, opacity: 0.25 }} />
+                  </span>
+                  {active && <span className="pd-theme-check">✓</span>}
+                </span>
+                <span className="pd-theme-name">{item.name}</span>
+                <span className="pd-theme-note">{item.note}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="menu-divider" />
 

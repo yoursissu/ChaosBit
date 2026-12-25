@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState } from "react";
 import {
   Play,
   Pause,
@@ -20,8 +20,10 @@ import {
 import { useApp, usePlayback } from "../state/store";
 import { useI18n } from "../i18n";
 import { formatTime } from "../lib/utils";
+import { getCustomPipedInstance } from "../lib/streams";
 import { Visualizer } from "./Visualizer";
 import { AudioPipeline } from "./AudioPipeline";
+import { requestMyServerScroll } from "./MyServerField";
 
 export function PlayerBar() {
   const {
@@ -36,41 +38,50 @@ export function PlayerBar() {
     isLiked,
     setQueueOpen,
     setNowPlayingOpen,
-    setMiniPlayerHidden,
-    miniPlayerHidden,
     setEqOpen,
     queue,
+    radioSeed,
+    stopRadio,
+    liked: likedTracks,
+    history,
     sleepEndsAt,
     setSleepTimer,
     palette,
     playback,
     retryPlayback,
+    navigate,
   } = useApp();
   const snap = usePlayback();
   const { t } = useI18n();
   const [sleepOpen, setSleepOpen] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
-  const touchStartY = useRef<number | null>(null);
 
   const duration = snap.duration || currentTrack?.duration || 0;
   const pct = duration ? Math.min(100, (snap.time / duration) * 100) : 0;
   const liked = currentTrack ? isLiked(currentTrack) : false;
+  const ownServer = !!getCustomPipedInstance();
+  const isBlocked = playback.reason === "blocked";
+  const isUnreachable = playback.reason === "unreachable";
+  const showServerAction = isBlocked || isUnreachable;
+  const errorLabel = isBlocked
+    ? ownServer
+      ? t("player.error.ownServerBlocked")
+      : t("player.error.blocked")
+    : isUnreachable
+      ? ownServer
+        ? t("player.error.ownServerUnreachable")
+        : t("player.error.unreachable")
+      : t("player.error.generic");
+  const serverActionLabel = ownServer ? t("player.action.checkServer") : t("player.action.addServer");
+  const serverCounts = showServerAction
+    ? `${playback.serversTried ?? 0} ${t("player.serversTried")} · ${playback.serversBlocked ?? 0} ${t("player.serversBlocked")}`
+    : "";
+  const errorTitle = showServerAction ? `${errorLabel} · ${serverCounts}` : playback.message ?? undefined;
   const remaining = sleepEndsAt ? Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 60000)) : null;
-
-  if (miniPlayerHidden) return null;
 
   return (
     <>
-    <footer
-      className={`player-bar ${snap.crossfading ? "is-crossfading" : ""}`}
-      onTouchStart={(e) => { touchStartY.current = e.touches[0]?.clientY ?? null; }}
-      onTouchEnd={(e) => {
-        const start = touchStartY.current;
-        const end = e.changedTouches[0]?.clientY ?? null;
-        if (start !== null && end !== null && end - start > 80) setMiniPlayerHidden(true);
-        touchStartY.current = null;
-      }}
-    >
+    <footer className={`player-bar ${snap.crossfading ? "is-crossfading" : ""}`}>
       <button className="mini-open-overlay" onClick={() => setNowPlayingOpen(true)} aria-label="Open now playing" />
       {settings.visualizer && snap.playing && <Visualizer className="bar-visualizer" bars={48} />}
       <div className="player-left">
@@ -90,12 +101,23 @@ export function PlayerBar() {
           <span className="now-artist">{currentTrack?.artist ?? t("player.pickTrack")}</span>
           {playback.state === "loading" && currentTrack && (
             <span className="now-status loading" role="status">
-              {playback.message || "Loading full song…"}
+              {playback.message || t("player.loadingFull")}
             </span>
           )}
           {playback.state === "error" && currentTrack && (
-            <span className="now-status error" role="alert">
-              Couldn't play this song
+            <span className="now-status error" role="alert" title={errorTitle}>
+              {errorLabel}
+              {showServerAction && (
+                <button
+                  className="status-retry"
+                  onClick={() => {
+                    requestMyServerScroll();
+                    navigate({ type: "settings" });
+                  }}
+                >
+                  {serverActionLabel}
+                </button>
+              )}
               <button className="status-retry" onClick={retryPlayback}>
                 {t("common.retry")}
               </button>
@@ -167,6 +189,11 @@ export function PlayerBar() {
           {settings.eqEnabled && <span className="badge">EQ</span>}
           {snap.crossfading && <span className="badge live">crossfading…</span>}
           {settings.gapless && <span className="badge ghost">gapless</span>}
+          {radioSeed && (
+            <button className="badge radio-badge" onClick={stopRadio} aria-label="Stop radio">
+              Radio · {(likedTracks.length > 0 || history.length > 0) ? `from ${radioSeed.title}` : radioSeed.artist} ✕
+            </button>
+          )}
         </div>
       </div>
 
